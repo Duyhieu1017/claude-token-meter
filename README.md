@@ -3,8 +3,7 @@
 Mod cho Claude Code. Panel nằm cạnh khung chat cho biết:
 
 - **Hạn mức 5 giờ và hạn mức tuần**: % đã dùng do chính Anthropic báo về, giờ reset, và đang tiêu nhanh hay chậm so với nhịp đều.
-- **Theo model**: Opus, Sonnet, Haiku mỗi model đã ăn bao nhiêu % gói trong 5 giờ, hôm nay và tuần này.
-- **Theo effort**: các mức effort (low, medium, high, xhigh, max) đã ăn bao nhiêu % gói trong 5 giờ và tuần này.
+- **Theo model · effort**: từng tổ hợp như "Opus 5.5 · xhigh", "Sonnet 5.5 · medium" đã ăn bao nhiêu % gói trong 5 giờ, hôm nay và tuần này.
 - **Theo task**: 10 task (phiên làm việc) tốn nhiều nhất hoặc gần đây nhất, mỗi task chiếm bao nhiêu % gói tuần, dùng model nào, effort nào.
 - **Cảnh báo mềm**: hiện thông báo khi cửa sổ 5 giờ chạm 70%, 90% và 100% ngưỡng anh/chị tự đặt. Chỉ cảnh báo, **không chặn**.
 
@@ -59,9 +58,9 @@ Lúc cài, Claude Code hỏi hai tuỳ chọn (xem mục Cấu hình). Muốn d�
 | Thẻ **5 GIỜ** | % cửa sổ 5 giờ đã dùng so với ngưỡng tự đặt. Màu xanh dưới 70%, vàng từ 70%, đỏ từ 90% |
 | Thẻ **TUẦN NÀY** | % hạn mức tuần của gói đã dùng |
 | Vạch xám trên thanh | **Nhịp đều**: nếu tiêu đều cả cửa sổ thì lúc này nên ở mức đó. Nhãn góc phải báo đang nhanh hay chậm hơn bao nhiêu |
-| **THEO MODEL** | Cả thanh là 100% gói; mỗi đoạn màu là phần một model đã dùng. Cam = Opus, xanh dương = Sonnet, xanh lá = Haiku, tím = Fable |
-| **THEO EFFORT** | Như THEO MODEL nhưng chia theo mức effort. Màu đậm dần từ low (xanh nhạt) tới max (tím đậm) |
-| **THEO TASK** | Số lớn bên phải là % gói tuần task đó đã dùng. Chấm ● đầu tên là task có chạy trong 5 giờ qua. Dòng chữ nhỏ: dự án, tỉ lệ model, effort chính (hoặc tỉ lệ các mức nếu task dùng lẫn) |
+| **THEO MODEL · EFFORT**, ba thanh | Cả thanh là 100% gói; mỗi đoạn màu là một tổ hợp model · effort. Màu theo model (cam = Opus, xanh dương = Sonnet, xanh lá = Haiku, tím = Fable), effort càng cao màu càng đậm |
+| **THEO MODEL · EFFORT**, bảng dưới | Mỗi dòng một tổ hợp: % gói 5 giờ (chữ mờ) và % gói tuần (chữ đậm) |
+| **THEO TASK** | Số lớn bên phải là % gói tuần task đó đã dùng. Chấm ● đầu tên là task có chạy trong 5 giờ qua. Dòng chữ nhỏ: dự án và tổ hợp model · effort chính (hoặc tỉ lệ các tổ hợp nếu task dùng lẫn) |
 
 ### Cảnh báo
 

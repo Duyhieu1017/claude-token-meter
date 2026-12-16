@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { EffortRow, FiveHour, ModelRow, Sort, Summary, TaskRow, Usage } from '../types'
+import type { ComboRow, FiveHour, ModelRow, Sort, Summary, TaskRow, Usage } from '../types'
 
 const PANE = 'token-meter'
 const TITLE = 'Token & hạn mức'
@@ -172,49 +172,38 @@ const taskSegs = (t: TaskRow, max: number): Seg[] => {
 
 type ModelBar = { label: string; suffix: string; total: number | null; segs: Seg[] }
 
-/** Ba hàng theo model, đơn vị % gói: 5 giờ (gói 5h), hôm nay và tuần này (gói tuần). */
-const modelBars = (models: ModelRow[], fivePct: number | null, weekPct: number | null): ModelBar[] => {
-  const sumC = (pick: (m: ModelRow) => Usage) => models.reduce((n, m) => n + pick(m).c, 0)
-  const wkCost = sumC(m => m.wk)
-  const defs: { label: string; suffix: string; windowPct: number | null; pick: (m: ModelRow) => Usage; whole: number }[] = [
-    { label: '5 giờ', suffix: 'gói 5h', windowPct: fivePct, pick: m => m.h5, whole: sumC(m => m.h5) },
-    { label: 'Hôm nay', suffix: 'tuần', windowPct: weekPct, pick: m => m.today, whole: wkCost },
-    { label: 'Tuần này', suffix: 'tuần', windowPct: weekPct, pick: m => m.wk, whole: wkCost },
-  ]
-  return defs.map(d => {
-    const segs = models
-      .map(m => ({ pct: planShare(d.pick(m).c, d.whole, d.windowPct) ?? 0, color: modelColor(m.model) }))
-      .filter(seg => seg.pct > 0)
-    return {
-      label: d.label,
-      suffix: d.suffix,
-      total: d.windowPct === null ? null : segs.reduce((n, seg) => n + seg.pct, 0),
-      segs,
-    }
-  })
-}
 
-const EFFORT_COLORS: Record<string, string> = {
-  low: '#B8C4D9',
-  medium: '#7FA3D9',
-  high: '#9B7BD4',
-  xhigh: '#7A4FC9',
-  max: '#4E2A8E',
-}
-const effortColor = (e: string) => EFFORT_COLORS[e] ?? '#9AA0A6'
+const EFFORT_LEVEL: Record<string, number> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4 }
 const effortName = (e: string) => (e === '?' ? 'không rõ' : e)
 
-/** Hai hàng theo effort, đơn vị % gói: 5 giờ (gói 5h) và tuần này (gói tuần). */
-const effortBars = (efforts: EffortRow[], fivePct: number | null, weekPct: number | null): ModelBar[] => {
-  const sumC = (pick: (r: EffortRow) => Usage) => efforts.reduce((n, r) => n + pick(r).c, 0)
-  const defs: { label: string; suffix: string; windowPct: number | null; pick: (r: EffortRow) => Usage }[] = [
-    { label: '5 giờ', suffix: 'gói 5h', windowPct: fivePct, pick: r => r.h5 },
-    { label: 'Tuần này', suffix: 'tuần', windowPct: weekPct, pick: r => r.wk },
+/** Màu tổ hợp: màu của model, effort càng thấp càng pha trắng (low nhạt nhất, max đậm nhất). */
+const comboColor = (model: string, effort: string) => {
+  const base = modelColor(model)
+  const level = EFFORT_LEVEL[effort] ?? 1
+  const mixWhite = [0.62, 0.42, 0.22, 0, -0.18][level] ?? 0.42
+  const rgb = [1, 3, 5].map(i => parseInt(base.slice(i, i + 2), 16))
+  const out = rgb.map(c => Math.round(mixWhite >= 0 ? c + (255 - c) * mixWhite : c * (1 + mixWhite)))
+  return `#${out.map(c => Math.max(0, Math.min(255, c)).toString(16).padStart(2, '0')).join('')}`
+}
+
+const comboName = (model: string, effort: string) => `${shortModel(model)} · ${effortName(effort)}`
+
+/** Ba hàng (5 giờ / hôm nay / tuần này), đơn vị % gói, mỗi đoạn là một tổ hợp model · effort. */
+const comboBars = (combos: ComboRow[], fivePct: number | null, weekPct: number | null): ModelBar[] => {
+  const sumC = (pick: (r: ComboRow) => Usage) => combos.reduce((n, r) => n + pick(r).c, 0)
+  const wkCost = sumC(r => r.wk)
+  // Xếp đoạn theo model rồi theo effort để màu cùng model đứng cạnh nhau.
+  const ordered = [...combos].sort(
+    (a, b) => a.model.localeCompare(b.model) || (EFFORT_LEVEL[a.effort] ?? 9) - (EFFORT_LEVEL[b.effort] ?? 9),
+  )
+  const defs: { label: string; suffix: string; windowPct: number | null; pick: (r: ComboRow) => Usage; whole: number }[] = [
+    { label: '5 giờ', suffix: 'gói 5h', windowPct: fivePct, pick: r => r.h5, whole: sumC(r => r.h5) },
+    { label: 'Hôm nay', suffix: 'tuần', windowPct: weekPct, pick: r => r.today, whole: wkCost },
+    { label: 'Tuần này', suffix: 'tuần', windowPct: weekPct, pick: r => r.wk, whole: wkCost },
   ]
   return defs.map(d => {
-    const whole = sumC(d.pick)
-    const segs = efforts
-      .map(r => ({ pct: planShare(d.pick(r).c, whole, d.windowPct) ?? 0, color: effortColor(r.effort) }))
+    const segs = ordered
+      .map(r => ({ pct: planShare(d.pick(r).c, d.whole, d.windowPct) ?? 0, color: comboColor(r.model, r.effort) }))
       .filter(seg => seg.pct > 0)
     return {
       label: d.label,
@@ -225,16 +214,16 @@ const effortBars = (efforts: EffortRow[], fivePct: number | null, weekPct: numbe
   })
 }
 
-/** Effort chính của task: mức chiếm nhiều chi phí nhất, kèm % nếu dùng lẫn nhiều mức. */
-const effortMix = (t: TaskRow) => {
-  const list = (t.efforts ?? []).filter(x => x.c > 0)
+/** Tổ hợp chính của task, ví dụ "Opus 5.5 · xhigh 70% · Sonnet 5.5 · medium 30%". */
+const comboMix = (t: TaskRow) => {
+  const list = (t.combos ?? []).filter(x => x.c > 0)
   const all = list.reduce((n, x) => n + x.c, 0)
   if (list.length === 0) return ''
-  if (list.length === 1) return `effort ${effortName(list[0]?.effort ?? '?')}`
+  if (list.length === 1) return comboName(list[0]?.model ?? '', list[0]?.effort ?? '?')
   return list
     .slice(0, 2)
-    .map(x => `${effortName(x.effort)} ${pctText(x.c, all)}`)
-    .join(' · ')
+    .map(x => `${comboName(x.model, x.effort)} ${pctText(x.c, all)}`)
+    .join(' / ')
 }
 
 const modelMix = (t: TaskRow) => {
@@ -695,14 +684,14 @@ export const register: Register = (on, options) => {
           ))}
         </Box>
 
-        {s && s.models.length > 0 && (
+        {s && (s.combos?.length ?? 0) > 0 && (
           <Box flexDirection="column" gap="xs">
             <Text size="footnote" weight="semibold" dimColor>
-              THEO MODEL
+              THEO MODEL · EFFORT
             </Text>
             <Box flexDirection="column" gap="sm" padding="sm" borderStyle="round" borderDimColor>
-              {modelBars(s.models, r, weekPct).map(row => (
-                <Box key={`model-${row.label}`} flexDirection="column" gap="xs">
+              {comboBars(s.combos ?? [], r, weekPct).map(row => (
+                <Box key={`combo-${row.label}`} flexDirection="column" gap="xs">
                   <Box flexDirection="row" justifyContent="space-between">
                     <Text size="caption" dimColor>
                       {row.label}
@@ -711,65 +700,41 @@ export const register: Register = (on, options) => {
                       {row.total === null ? 'chưa có số' : `${planText(row.total)} ${row.suffix}`}
                     </Text>
                   </Box>
-                  {bar(`bar-model-${row.label}`, row.segs)}
+                  {bar(`bar-combo-${row.label}`, row.segs)}
                 </Box>
               ))}
-              <Box flexDirection="row" flexWrap="wrap" columnGap="md" rowGap="xs">
-                {s.models
-                  .filter(m => m.wk.c > 0 || total(m.d7) > 0)
-                  .map(m => {
-                    const share = planShare(m.wk.c, wkCost, weekPct)
-                    return (
-                      <Box key={`legend-${m.model}`} flexDirection="row" gap="xs">
-                        <Text size="caption" color={modelColor(m.model)}>
-                          ●
-                        </Text>
-                        <Text size="caption" dimColor>
-                          {shortModel(m.model)}
-                          {share === null ? '' : ` ${planText(share)} tuần`}
-                        </Text>
-                      </Box>
-                    )
-                  })}
-              </Box>
-            </Box>
-          </Box>
-        )}
-
-        {s && (s.efforts?.length ?? 0) > 0 && (
-          <Box flexDirection="column" gap="xs">
-            <Text size="footnote" weight="semibold" dimColor>
-              THEO EFFORT
-            </Text>
-            <Box flexDirection="column" gap="sm" padding="sm" borderStyle="round" borderDimColor>
-              {effortBars(s.efforts ?? [], r, weekPct).map(row => (
-                <Box key={`effort-${row.label}`} flexDirection="column" gap="xs">
-                  <Box flexDirection="row" justifyContent="space-between">
-                    <Text size="caption" dimColor>
-                      {row.label}
-                    </Text>
-                    <Text size="caption" weight="semibold" tabular>
-                      {row.total === null ? 'chưa có số' : `${planText(row.total)} ${row.suffix}`}
-                    </Text>
-                  </Box>
-                  {bar(`bar-effort-${row.label}`, row.segs)}
-                </Box>
-              ))}
-              <Box flexDirection="row" flexWrap="wrap" columnGap="md" rowGap="xs">
-                {(s.efforts ?? [])
-                  .filter(x => x.wk.c > 0 || x.d7.c > 0)
+              <Box flexDirection="column" gap="xs" paddingTop="xs">
+                {(s.combos ?? [])
+                  .filter(x => x.wk.c > 0 || x.h5.c > 0)
                   .map(x => {
-                    const wkAll = (s.efforts ?? []).reduce((n, y) => n + y.wk.c, 0)
-                    const share = planShare(x.wk.c, wkAll, weekPct)
+                    const all = s.combos ?? []
+                    const wkShare = planShare(x.wk.c, all.reduce((n, y) => n + y.wk.c, 0), weekPct)
+                    const h5Share = planShare(x.h5.c, all.reduce((n, y) => n + y.h5.c, 0), r)
+                    const h5Text = h5Share === null ? '–' : x.h5.c === 0 ? '0%' : planText(h5Share)
                     return (
-                      <Box key={`effort-legend-${x.effort}`} flexDirection="row" gap="xs">
-                        <Text size="caption" color={effortColor(x.effort)}>
-                          ●
-                        </Text>
-                        <Text size="caption" dimColor>
-                          {effortName(x.effort)}
-                          {share === null ? '' : ` ${planText(share)} tuần`}
-                        </Text>
+                      <Box
+                        key={`combo-row-${x.model}-${x.effort}`}
+                        flexDirection="row"
+                        justifyContent="space-between"
+                        alignItems="center"
+                        gap="sm"
+                      >
+                        <Box flexDirection="row" gap="xs" flexShrink={1}>
+                          <Text size="caption" color={comboColor(x.model, x.effort)}>
+                            ●
+                          </Text>
+                          <Text size="caption" wrap="truncate-end">
+                            {comboName(x.model, x.effort)}
+                          </Text>
+                        </Box>
+                        <Box flexDirection="row" gap="xs" flexShrink={0}>
+                          <Text size="caption" tabular dimColor>
+                            {h5Text} 5h ·
+                          </Text>
+                          <Text size="caption" weight="semibold" tabular>
+                            {wkShare === null ? '–' : planText(wkShare)} tuần
+                          </Text>
+                        </Box>
                       </Box>
                     )
                   })}
@@ -826,7 +791,7 @@ export const register: Register = (on, options) => {
               {bar(`bar-task-${t.id}`, taskSegs(t, maxTask))}
               <Box flexDirection="row" justifyContent="space-between" gap="sm">
                 <Text size="caption" dimColor wrap="truncate-end">
-                  {[t.project, modelMix(t), effortMix(t)].filter(Boolean).join(' · ')}
+                  {[t.project, comboMix(t) || modelMix(t)].filter(Boolean).join(' · ')}
                 </Text>
                 <Text size="caption" dimColor>
                   {t.h5.n > 0 ? `5 giờ: ${taskFive(t) === null ? fmt(total(t.h5)) : planText(taskFive(t) ?? 0)} · ` : ''}

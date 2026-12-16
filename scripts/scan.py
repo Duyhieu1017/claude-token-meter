@@ -195,7 +195,7 @@ def main():
     today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     today_from = int(today.timestamp() * 1000)
 
-    models, tasks, efforts = {}, {}, {}
+    models, tasks, efforts, combos = {}, {}, {}, {}
     for ev in cache["events"]:
         m = models.setdefault(ev[2], {"model": ev[2], "h5": empty(), "today": empty(), "d7": empty(), "wk": empty()})
         add(m["d7"], ev)
@@ -210,6 +210,7 @@ def main():
             "wk": empty(),
             "models": {},
             "efforts": {},
+            "combos": {},
         })
         t["first"] = min(t["first"], ev[0])
         t["last"] = max(t["last"], ev[0])
@@ -217,6 +218,18 @@ def main():
         add(t["models"].setdefault(ev[2], empty()), ev)
         eff = ev[7] if len(ev) > 7 else "?"
         add(t["efforts"].setdefault(eff, empty()), ev)
+        # Tổ hợp model · effort: biết model nào chạy ở mức nào ăn bao nhiêu.
+        add(t["combos"].setdefault(ev[2] + "|" + eff, empty()), ev)
+        cb = combos.setdefault(ev[2] + "|" + eff, {
+            "model": ev[2], "effort": eff, "h5": empty(), "today": empty(), "d7": empty(), "wk": empty(),
+        })
+        add(cb["d7"], ev)
+        if ev[0] >= wk_from:
+            add(cb["wk"], ev)
+        if ev[0] >= today_from:
+            add(cb["today"], ev)
+        if ev[0] >= h5_from:
+            add(cb["h5"], ev)
         er = efforts.setdefault(eff, {"effort": eff, "h5": empty(), "today": empty(), "d7": empty(), "wk": empty()})
         add(er["d7"], ev)
         if ev[0] >= wk_from:
@@ -242,6 +255,11 @@ def main():
         t["efforts"] = sorted(
             ({"effort": k, **v} for k, v in t["efforts"].items()), key=lambda r: r["c"], reverse=True
         )
+        t["combos"] = sorted(
+            ({"model": k.split("|")[0], "effort": k.split("|")[1], **v} for k, v in t["combos"].items()),
+            key=lambda r: r["c"],
+            reverse=True,
+        )
     out = {
         "generatedAt": now_ms,
         "days": days,
@@ -252,6 +270,7 @@ def main():
         "models": sorted(models.values(), key=lambda m: total(m["d7"]), reverse=True),
         "efforts": [efforts[k] for k in EFFORT_ORDER if k in efforts]
         + [v for k, v in efforts.items() if k not in EFFORT_ORDER],
+        "combos": sorted(combos.values(), key=lambda r: (r["wk"]["c"], r["d7"]["c"]), reverse=True),
         "tasks": task_list[:40],
     }
     json.dump(out, sys.stdout, separators=(",", ":"), ensure_ascii=False)

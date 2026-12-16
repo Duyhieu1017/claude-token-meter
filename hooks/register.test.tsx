@@ -29,6 +29,10 @@ const SUMMARY = {
     { effort: 'medium', h5: usage(600), today: usage(1200), d7: usage(3000), wk: usage(2400) },
     { effort: 'xhigh', h5: usage(400), today: usage(800), d7: usage(2000), wk: usage(1600) },
   ],
+  combos: [
+    { model: 'claude-opus-5-5', effort: 'xhigh', h5: usage(400), today: usage(800), d7: usage(2000), wk: usage(1600) },
+    { model: 'claude-opus-5-5', effort: 'medium', h5: usage(600), today: usage(1200), d7: usage(3000), wk: usage(2400) },
+  ],
   tasks: [
     {
       id: 'abc12345-0000',
@@ -41,6 +45,7 @@ const SUMMARY = {
       wk: usage(4000),
       models: [{ model: 'claude-opus-5-5', ...usage(5000) }],
       efforts: [{ effort: 'xhigh', ...usage(5000) }],
+      combos: [{ model: 'claude-opus-5-5', effort: 'xhigh', ...usage(5000) }],
     },
   ],
 }
@@ -183,7 +188,7 @@ test('bảng hiện cửa sổ 5 giờ và task, cảnh báo khi qua 70%', async
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     if (surface === 'desktop') expect(await ui.find({ type: 'Text', text: /THEO TASK/ })).toBeTruthy()
-    if (surface === 'desktop') expect(await ui.find({ type: 'Text', text: /THEO EFFORT/ })).toBeTruthy()
+    if (surface === 'desktop') expect(await ui.find({ type: 'Text', text: /THEO MODEL · EFFORT/ })).toBeTruthy()
     if (surface === 'terminal') expect((await ui.find({ type: 'Text' }))?.text).toContain('75%')
     else expect(await ui.find({ type: 'Text', text: /5 GIỜ/ })).toBeTruthy()
     await ui.unmount()
