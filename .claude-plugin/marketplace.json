@@ -1,0 +1,13 @@
+{
+  "name": "claude-token-meter",
+  "owner": {
+    "name": "Duyhieu1017"
+  },
+  "plugins": [
+    {
+      "name": "token-meter",
+      "source": "./",
+      "description": "Theo dõi token và % gói Claude theo task, theo model; cảnh báo mềm khi gần hết hạn mức 5 giờ"
+    }
+  ]
+}

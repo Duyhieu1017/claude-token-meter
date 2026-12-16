@@ -1,0 +1,24 @@
+{
+  "name": "token-meter",
+  "version": "0.4.1",
+  "description": "Theo dõi token và % gói Claude theo task, theo model; cảnh báo mềm khi gần hết hạn mức 5 giờ",
+  "author": {
+    "name": "Duyhieu1017"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "limitPercent": {
+      "type": "number",
+      "title": "Ngưỡng 5 giờ (%)",
+      "description": "Phần trăm cửa sổ 5 giờ thật của tài khoản coi là hết hạn mức tự đặt. 100 = dùng hết gói hiện tại.",
+      "default": 100
+    },
+    "days": {
+      "type": "number",
+      "title": "Số ngày giữ lịch sử",
+      "description": "Số ngày log được tổng hợp vào bảng theo task và theo model.",
+      "default": 7
+    }
+  }
+}

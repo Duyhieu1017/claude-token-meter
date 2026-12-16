@@ -1,0 +1,129 @@
+# token-meter: theo dõi token và % gói Claude ngay trong Claude Code
+
+Mod cho Claude Code. Panel nằm cạnh khung chat cho biết:
+
+- **Hạn mức 5 giờ và hạn mức tuần**: % đã dùng do chính Anthropic báo về, giờ reset, và đang tiêu nhanh hay chậm so với nhịp đều.
+- **Theo model**: Opus, Sonnet, Haiku mỗi model đã ăn bao nhiêu % gói trong 5 giờ, hôm nay và tuần này.
+- **Theo task**: 10 task (phiên làm việc) tốn nhiều nhất hoặc gần đây nhất, mỗi task chiếm bao nhiêu % gói tuần, dùng model nào.
+- **Cảnh báo mềm**: hiện thông báo khi cửa sổ 5 giờ chạm 70%, 90% và 100% ngưỡng anh/chị tự đặt. Chỉ cảnh báo, **không chặn**.
+
+Mọi số liệu tính trên máy của anh/chị, không gửi đi đâu.
+
+## Cần có
+
+- **Claude Code** bản mới: app desktop (tab Code), CLI trong terminal, hoặc extension VS Code.
+- Đăng nhập bằng **gói Pro / Max / Team** của claude.ai. Nếu dùng API key thì không có số % hạn mức; panel chỉ hiện số token.
+- **python3** trên máy. macOS và đa số máy Linux có sẵn. Kiểm tra bằng:
+
+```bash
+python3 --version
+```
+
+## Cài đặt
+
+**Cách 1: trong app desktop (tab Code)**
+
+1. Bấm dấu **+** cạnh ô nhập, chọn **Plugins**.
+2. Bấm **Add marketplace**, nhập `Duyhieu1017/claude-token-meter`.
+3. Bấm **Add plugin**, chọn **token-meter**.
+
+**Cách 2: trong phiên Claude Code chạy ở terminal**, gõ vào ô nhập:
+
+```
+/plugin install token-meter --marketplace Duyhieu1017/claude-token-meter
+```
+
+Trả lời `y` để thêm marketplace, rồi Enter để chọn phạm vi cài (mặc định là cho tài khoản của mình).
+
+**Cách 3: từ shell**
+
+```bash
+claude plugin install token-meter --marketplace Duyhieu1017/claude-token-meter
+```
+
+Lúc cài, Claude Code hỏi hai tuỳ chọn (xem mục Cấu hình). Muốn dùng mặc định thì cứ Enter.
+
+## Sử dụng
+
+- Mở một phiên mới: panel **Token & hạn mức** tự mở cạnh khung chat. Lỡ đóng thì gõ `/token-meter` để mở lại.
+- **Số % 5 giờ và tuần** hiện sau câu trả lời đầu tiên của model trong phiên. Phiên nào trên máy nhận câu trả lời thì panel ở mọi phiên đều cập nhật theo.
+- **Nút Gần đây / Tốn nhất** đổi cách xếp danh sách task. **Nút ↻** đọc lại log ngay. Trong lúc làm mới, panel hiện màn chờ vài giây.
+- Mod tự đọc lại log mỗi phút. Số liệu không đổi thì panel giữ nguyên, không vẽ lại.
+- **Status line** dưới ô nhập luôn hiện tóm tắt, ví dụ: `5h: 62% hạn mức · reset 14:30 · tuần: 41% gói · 120M token/5h`.
+
+### Đọc panel
+
+| Chỗ | Ý nghĩa |
+|---|---|
+| Thẻ **5 GIỜ** | % cửa sổ 5 giờ đã dùng so với ngưỡng tự đặt. Màu xanh dưới 70%, vàng từ 70%, đỏ từ 90% |
+| Thẻ **TUẦN NÀY** | % hạn mức tuần của gói đã dùng |
+| Vạch xám trên thanh | **Nhịp đều**: nếu tiêu đều cả cửa sổ thì lúc này nên ở mức đó. Nhãn góc phải báo đang nhanh hay chậm hơn bao nhiêu |
+| **THEO MODEL** | Cả thanh là 100% gói; mỗi đoạn màu là phần một model đã dùng. Cam = Opus, xanh dương = Sonnet, xanh lá = Haiku, tím = Fable |
+| **THEO TASK** | Số lớn bên phải là % gói tuần task đó đã dùng. Chấm ● đầu tên là task có chạy trong 5 giờ qua |
+
+### Cảnh báo
+
+Khi cửa sổ 5 giờ chạm 70%, 90% và 100% ngưỡng, Claude Code hiện một thông báo. Mỗi mốc chỉ báo một lần trong mỗi cửa sổ 5 giờ, dù mở nhiều phiên. Khi đã qua 100%, mỗi lần gửi câu lệnh sẽ nhắc thêm một dòng, **nhưng vẫn gửi bình thường**.
+
+## Cấu hình
+
+| Tuỳ chọn | Mặc định | Ý nghĩa |
+|---|---|---|
+| `limitPercent`, Ngưỡng 5 giờ (%) | `100` | Bao nhiêu % cửa sổ 5 giờ **thật** thì coi là hết hạn mức tự đặt |
+| `days`, Số ngày giữ lịch sử | `7` | Số ngày log được tổng hợp vào bảng (1–30) |
+
+Ví dụ: đang dùng **Max 20x** mà muốn tự giới hạn ở mức **Max 5x** thì đặt `limitPercent` = `25`, vì 5x bằng 1/4 của 20x.
+
+Đổi tuỳ chọn sau khi cài: trong terminal gõ `/config`, tìm hai dòng của token-meter. Đổi xong mod tự nạp lại.
+
+## % gói được tính thế nào
+
+1. **% 5 giờ và % tuần** là số thật Anthropic gửi kèm mỗi câu trả lời, giống số trong trang Usage của claude.ai.
+2. Mod đọc log phiên của Claude Code trên máy (`~/.claude/projects/**/*.jsonl`) để biết mỗi câu trả lời thuộc task nào, model nào, bao nhiêu token.
+3. Token được quy ra **chi phí tương đương theo giá API**: Opus nặng gấp đôi Sonnet, token đọc từ cache chỉ khoảng 5% giá token thường. Sau đó **% thật** được chia cho từng model và task theo tỉ lệ chi phí đó.
+
+Lưu ý:
+
+- Phần chia cho model và task là **ước tính**. Anthropic không công bố cách quy đổi chính xác.
+- Mod chỉ thấy log **trên máy này**. Nếu cùng tài khoản dùng ở máy khác hoặc chat trên claude.ai trong cùng tuần, phần đó vẫn nằm trong % thật nhưng bị chia cho các task trên máy này.
+- Số token hiển thị **gồm cả token đọc từ cache**, nên trông rất lớn (hàng trăm triệu). Muốn biết task tốn thật bao nhiêu thì xem % gói, đừng xem số token.
+
+## Dữ liệu và quyền riêng tư
+
+- Mod **chỉ đọc** log phiên trong `~/.claude/projects/`, không đọc nội dung câu hỏi hay câu trả lời, chỉ đọc tên task, thư mục dự án, model và số token.
+- Mod ghi một file tổng hợp ở `~/.claude/token-meter/cache.json`, mỗi lần chỉ đọc phần log mới. Xoá file này cũng không sao; lần sau mod đọc lại từ đầu.
+- Mod **không gửi** dữ liệu ra mạng.
+
+## Gỡ cài đặt
+
+```bash
+claude plugin uninstall token-meter
+```
+
+Xoá luôn file tổng hợp nếu muốn:
+
+```bash
+rm -rf ~/.claude/token-meter
+```
+
+## Sửa lỗi thường gặp
+
+| Hiện tượng | Cách xử lý |
+|---|---|
+| Panel ghi "Lỗi quét log: … python3" | Cài python3, rồi bấm ↻ |
+| Thẻ 5 GIỜ / TUẦN NÀY ghi "–" hoặc "chưa có số" | Gửi một câu cho Claude trong phiên; số hiện sau câu trả lời đầu tiên. Dùng API key thì không có số này |
+| Không thấy panel | Gõ `/token-meter` |
+| Danh sách task trống | Máy chưa có phiên Claude Code nào trong số ngày đã đặt |
+
+## Phát triển
+
+```bash
+claude plugin validate .
+claude plugin test .
+```
+
+Mã chính: `hooks/register.tsx` (panel, cảnh báo, status line), `scripts/scan.py` (đọc log và tổng hợp).
+
+## Giấy phép
+
+MIT

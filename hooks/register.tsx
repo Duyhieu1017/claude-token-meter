@@ -1,0 +1,686 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
+
+import type { FiveHour, ModelRow, Sort, Summary, TaskRow, Usage } from '../types'
+
+const PANE = 'token-meter'
+const TITLE = 'Token & hạn mức'
+const STORE_FIVE_HOUR = 'fiveHour'
+const STORE_SEVEN_DAY = 'sevenDay'
+const STORE_WARNED = 'warned'
+const WARN_STEPS = [70, 90, 100]
+const POLL_MS = 60_000
+const HOUR = 3_600_000
+
+const summary = atom({ plugin: 'token-meter', key: 'summary' } as const, null, { shape: 'summary-1' })
+const fiveHour = atom({ plugin: 'token-meter', key: 'fiveHour' } as const, null, { shape: 'five-hour-1' })
+const sevenDay = atom({ plugin: 'token-meter', key: 'sevenDay' } as const, null, { shape: 'seven-day-1' })
+const lastError = atom({ plugin: 'token-meter', key: 'error' } as const, null)
+const sortBy = atom({ plugin: 'token-meter', key: 'sort' } as const, 'recent')
+
+const total = (u: Usage) => u.in + u.out + u.cr + u.cw
+
+const fmt = (n: number) => {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}B`
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`
+  if (n >= 1e3) return `${Math.round(n / 1e3)}K`
+  return String(n)
+}
+
+const shortModel = (m: string) => {
+  const name = m.replace(/^claude-/, '').replace(/-\d{8}$/, '')
+  const [family, ...ver] = name.split('-')
+  return family ? `${family.charAt(0).toUpperCase()}${family.slice(1)} ${ver.join('.')}`.trim() : name
+}
+
+const MODEL_COLORS: Record<string, string> = {
+  opus: '#D97757',
+  sonnet: '#5B8DEF',
+  haiku: '#3FB68B',
+  fable: '#B27CE0',
+}
+const modelColor = (m: string) => {
+  const family = m.replace(/^claude-/, '').split('-')[0] ?? ''
+  return MODEL_COLORS[family] ?? '#9AA0A6'
+}
+
+const pad2 = (n: number) => String(n).padStart(2, '0')
+
+const clock = (ms: number) => {
+  const d = new Date(ms)
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+
+const when = (ms: number, now: number) => {
+  const d = new Date(ms)
+  const sameDay = new Date(now).toDateString() === d.toDateString()
+  return sameDay ? clock(ms) : `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)} ${clock(ms)}`
+}
+
+const countdown = (ms: number) => {
+  const mins = Math.max(0, Math.round(ms / 60_000))
+  const d = Math.floor(mins / 1440)
+  const h = Math.floor((mins % 1440) / 60)
+  const m = mins % 60
+  if (d > 0) return `${d} ngày ${h}g`
+  if (h > 0) return `${h}g ${pad2(m)}p`
+  return `${m} phút`
+}
+
+const ago = (ms: number, now: number) => {
+  const mins = Math.round((now - ms) / 60_000)
+  if (mins < 1) return 'vừa xong'
+  if (mins < 60) return `${mins} phút trước`
+  if (mins < 1440) return `${Math.floor(mins / 60)} giờ trước`
+  return `${Math.floor(mins / 1440)} ngày trước`
+}
+
+const levelColor = (pct: number) => (pct >= 90 ? '#E5484D' : pct >= 70 ? '#F5A524' : '#30A46C')
+
+type Pace = { expected: number; label: string; color: string }
+
+/** Nhịp đều: nếu tiêu đều cả cửa sổ thì lúc này nên ở bao nhiêu %. */
+const pace = (used: number, resetsAt: string | undefined, windowMs: number, now: number): Pace | null => {
+  if (!resetsAt) return null
+  const end = Date.parse(resetsAt)
+  const expected = Math.min(100, Math.max(0, ((now - (end - windowMs)) / windowMs) * 100))
+  const diff = used - expected
+  if (diff > 5) return { expected, label: `Nhanh hơn nhịp +${Math.round(diff)}%`, color: '#F5A524' }
+  if (diff < -5) return { expected, label: `Chậm hơn nhịp −${Math.round(-diff)}%`, color: '#30A46C' }
+  return { expected, label: 'Đúng nhịp', color: '#8B8D98' }
+}
+
+const pctText = (part: number, whole: number) => {
+  if (whole <= 0) return '0%'
+  const p = (part / whole) * 100
+  return p > 0 && p < 1 ? '<1%' : `${Math.round(p)}%`
+}
+
+const planText = (p: number) => (p > 0 && p < 1 ? '<1%' : `${Math.round(p)}%`)
+
+/** % gói của một phần = phần chi phí tương đương / tổng chi phí cửa sổ × % thật của cửa sổ. */
+const planShare = (part: number, whole: number, windowPct: number | null) =>
+  windowPct === null || whole <= 0 ? null : (part / whole) * windowPct
+
+type Seg = { pct: number; color: string }
+
+const GAP = 'transparent'
+const TICK_COLOR = '#6B6E76'
+
+/**
+ * Thanh mảnh bo tròn (kiểu bản 0.3.0), viết gọn cho nhẹ khi cuộn: không <style>,
+ * không media query, mã clip riêng cho từng thanh.
+ */
+const barSvg = (id: string, segs: Seg[]) => {
+  const W = 420
+  const H = 8
+  let x = 0
+  let body = ''
+  for (const seg of segs) {
+    const w = (Math.max(0, Math.min(100, seg.pct)) / 100) * W
+    if (w <= 0) continue
+    if (seg.color !== GAP) {
+      body += `<rect x="${x.toFixed(1)}" width="${Math.max(1.5, w).toFixed(1)}" height="${H}" fill="${seg.color}"/>`
+    }
+    x += w
+  }
+  const cid = `c${id.replace(/[^a-zA-Z0-9]/g, '')}`
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}">` +
+    `<clipPath id="${cid}"><rect width="${W}" height="${H}" rx="4"/></clipPath>` +
+    `<rect width="${W}" height="${H}" rx="4" fill="#8B8D98" fill-opacity="0.18"/>` +
+    `<g clip-path="url(#${cid})">${body}</g></svg>`
+  )
+}
+
+/** Chèn vạch nhịp đều (rộng 0,5%) vào dãy đoạn màu, tách đoạn nếu vạch rơi giữa đoạn. */
+const withTick = (segs: Seg[], tick: number | null): Seg[] => {
+  if (tick === null) return segs
+  const t = Math.max(0, Math.min(99.5, tick))
+  const out: Seg[] = []
+  let x = 0
+  let placed = false
+  for (const seg of segs) {
+    if (!placed && t >= x && t < x + seg.pct) {
+      if (t > x) out.push({ pct: t - x, color: seg.color })
+      out.push({ pct: 0.5, color: TICK_COLOR })
+      const rest = x + seg.pct - t - 0.5
+      if (rest > 0) out.push({ pct: rest, color: seg.color })
+      placed = true
+    } else {
+      out.push(seg)
+    }
+    x += seg.pct
+  }
+  if (!placed) {
+    if (t > x) out.push({ pct: t - x, color: GAP })
+    out.push({ pct: 0.5, color: TICK_COLOR })
+  }
+  return out
+}
+
+/** Đoạn màu của thanh task: dài theo task tốn nhất, chia theo model. */
+const taskSegs = (t: TaskRow, max: number): Seg[] => {
+  const len = max === 0 ? 0 : Math.max(1, (t.d7.c / max) * 100)
+  const all = t.models.reduce((n, m) => n + m.c, 0)
+  return t.models
+    .filter(m => m.c > 0 && all > 0)
+    .map(m => ({ pct: (m.c / all) * len, color: modelColor(m.model) }))
+}
+
+type ModelBar = { label: string; suffix: string; total: number | null; segs: Seg[] }
+
+/** Ba hàng theo model, đơn vị % gói: 5 giờ (gói 5h), hôm nay và tuần này (gói tuần). */
+const modelBars = (models: ModelRow[], fivePct: number | null, weekPct: number | null): ModelBar[] => {
+  const sumC = (pick: (m: ModelRow) => Usage) => models.reduce((n, m) => n + pick(m).c, 0)
+  const wkCost = sumC(m => m.wk)
+  const defs: { label: string; suffix: string; windowPct: number | null; pick: (m: ModelRow) => Usage; whole: number }[] = [
+    { label: '5 giờ', suffix: 'gói 5h', windowPct: fivePct, pick: m => m.h5, whole: sumC(m => m.h5) },
+    { label: 'Hôm nay', suffix: 'tuần', windowPct: weekPct, pick: m => m.today, whole: wkCost },
+    { label: 'Tuần này', suffix: 'tuần', windowPct: weekPct, pick: m => m.wk, whole: wkCost },
+  ]
+  return defs.map(d => {
+    const segs = models
+      .map(m => ({ pct: planShare(d.pick(m).c, d.whole, d.windowPct) ?? 0, color: modelColor(m.model) }))
+      .filter(seg => seg.pct > 0)
+    return {
+      label: d.label,
+      suffix: d.suffix,
+      total: d.windowPct === null ? null : segs.reduce((n, seg) => n + seg.pct, 0),
+      segs,
+    }
+  })
+}
+
+const modelMix = (t: TaskRow) => {
+  const all = t.models.reduce((n, m) => n + m.c, 0)
+  return t.models
+    .filter(m => m.c > 0)
+    .sort((a, b) => b.c - a.c)
+    .slice(0, 3)
+    .map(m => `${shortModel(m.model)} ${pctText(m.c, all)}`)
+    .join(' · ')
+}
+
+let limitPercent = 100
+let days = 7
+let isScanning = false
+// Màn chờ khi người dùng bấm làm mới / đổi cách xếp; dấu vân số liệu để bỏ qua lần quét không đổi gì.
+let isLoading = false
+let lastFingerprint = ''
+let timer: Timer | undefined
+// Đo và nhớ lần vẽ: app có thể gọi vẽ lại nhiều lần (cuộn, đổi kích thước) khi dữ liệu không đổi.
+let renderCalls = 0
+let renderBuilds = 0
+let lastKey = ''
+let lastTree: unknown = null
+// Tăng mỗi khi mod ghi dữ liệu panel; lần vẽ trùng phiên bản trả ngay bản đã dựng.
+let dataVersion = 0
+
+function bump($: EngineInterface) {
+  dataVersion += 1
+  $.ui.invalidate('ui.render')
+}
+
+function ratio(fh: FiveHour | null) {
+  return fh ? (fh.percentUsed / limitPercent) * 100 : null
+}
+
+async function showStatus($: EngineInterface) {
+  const fh = await read($, fiveHour)
+  const s = await read($, summary)
+  const parts: string[] = []
+  const r = ratio(fh)
+  if (fh && r !== null) {
+    const reset = fh.resetsAt ? ` · reset ${clock(Date.parse(fh.resetsAt))}` : ''
+    parts.push(`5h: ${Math.round(r)}% hạn mức${reset}`)
+  }
+  const week = await read($, sevenDay)
+  if (week) parts.push(`tuần: ${Math.round(week.percentUsed)}% gói`)
+  if (s) {
+    const h5 = s.models.reduce((n, m) => n + total(m.h5), 0)
+    if (h5 > 0) parts.push(`${fmt(h5)} token/5h`)
+  }
+  $.ui.status(parts.length ? parts.join(' · ') : undefined)
+}
+
+/** Mốc đầu cửa sổ thật = resetsAt - độ dài cửa sổ; 0 nếu chưa có số. */
+async function windowStart($: EngineInterface, which: 'h5' | 'wk') {
+  const reading = which === 'h5' ? await read($, fiveHour) : await read($, sevenDay)
+  if (!reading?.resetsAt) return 0
+  return Date.parse(reading.resetsAt) - (which === 'h5' ? 5 * HOUR : 7 * 24 * HOUR)
+}
+
+async function setLoading($: EngineInterface, on: boolean) {
+  isLoading = on
+  bump($)
+  // Cho app kịp vẽ màn chờ trước khi làm phần nặng.
+  if (on) await $.clock.sleep(60)
+}
+
+/** Người dùng bấm: hiện màn chờ, quét, rồi mới hiện bảng. */
+async function refresh($: EngineInterface) {
+  if (isScanning) return
+  await setLoading($, true)
+  try {
+    await scan($, true)
+  } finally {
+    await setLoading($, false)
+  }
+}
+
+async function changeSort($: EngineInterface, next: Sort) {
+  await setLoading($, true)
+  try {
+    await update($, sortBy, () => next)
+  } finally {
+    await setLoading($, false)
+  }
+}
+
+async function scan($: EngineInterface, force = false) {
+  if (isScanning) return
+  isScanning = true
+  // Lấy số 5 giờ / tuần mới nhất mà bất kỳ phiên nào trên máy vừa ghi vào store,
+  // để panel cập nhật cả khi phiên này đang rảnh.
+  const storedFive = (await $.store.get(STORE_FIVE_HOUR)) as FiveHour | undefined
+  const currentFive = await read($, fiveHour)
+  if (storedFive && (!currentFive || storedFive.readAt > currentFive.readAt)) {
+    await update($, fiveHour, () => storedFive)
+    bump($)
+  }
+  const storedWeek = (await $.store.get(STORE_SEVEN_DAY)) as FiveHour | undefined
+  const currentWeek = await read($, sevenDay)
+  if (storedWeek && (!currentWeek || storedWeek.readAt > currentWeek.readAt)) {
+    await update($, sevenDay, () => storedWeek)
+    bump($)
+  }
+  try {
+    const home = await $.env.get('HOME')
+    if (!home) throw new Error('Không đọc được HOME')
+    const { exitCode, stdout, stderr } = await $.process.run(
+      [
+        'python3',
+        '-I',
+        `${$.plugin.root}/scripts/scan.py`,
+        `${home}/.claude/projects`,
+        `${home}/.claude/token-meter/cache.json`,
+        String(days),
+      ],
+      { timeoutMs: 300_000 },
+    )
+    if (exitCode !== 0) throw new Error(stderr.trim().split('\n').pop() || `scan.py thoát mã ${exitCode}`)
+    const parsed = JSON.parse(stdout) as Summary
+    // Bỏ các trường đổi mỗi lần quét; số liệu y nguyên thì không vẽ lại (đỡ giật khi đang xem).
+    const fingerprint = JSON.stringify([parsed.models, parsed.tasks])
+    const hadError = (await read($, lastError)) !== null
+    if (force || hadError || fingerprint !== lastFingerprint) {
+      lastFingerprint = fingerprint
+      await update($, summary, () => parsed)
+      await update($, lastError, () => null)
+      bump($)
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    await update($, lastError, () => message)
+    bump($)
+  } finally {
+    isScanning = false
+  }
+  await showStatus($)
+}
+
+async function takeReading(
+$: EngineInterface,
+limits: { kind: string; percentUsed: number; resetsAt?: string }[],
+) {
+  const seven = limits.find(l => l.kind === 'seven_day')
+  if (seven) {
+    const weekly: FiveHour = { percentUsed: seven.percentUsed, resetsAt: seven.resetsAt, readAt: await $.clock.now() }
+    await update($, sevenDay, () => weekly)
+    bump($)
+    await $.store.set(STORE_SEVEN_DAY, weekly)
+  }
+  const five = limits.find(l => l.kind === 'five_hour')
+  if (!five) {
+    await showStatus($)
+    return
+  }
+  const reading: FiveHour = { percentUsed: five.percentUsed, resetsAt: five.resetsAt, readAt: await $.clock.now() }
+  await update($, fiveHour, () => reading)
+  bump($)
+  await $.store.set(STORE_FIVE_HOUR, reading)
+
+  // Cảnh báo mỗi mốc một lần trong một cửa sổ 5 giờ, chung mọi phiên trên máy.
+  const r = ratio(reading) ?? 0
+  const step = [...WARN_STEPS].reverse().find(s => r >= s)
+  if (step !== undefined) {
+    const windowKey = reading.resetsAt ?? 'unknown'
+    const held = await $.store.get(STORE_WARNED, { isVersioned: true })
+    const prev = held.value as { window: string; step: number } | undefined
+    const isNew = !prev || prev.window !== windowKey || prev.step < step
+    if (isNew) {
+      const { isSet } = await $.store.set(
+        STORE_WARNED,
+        { window: windowKey, step },
+        { ifVersion: held.version },
+      )
+      if (isSet) {
+        const reset = reading.resetsAt ? `, reset lúc ${clock(Date.parse(reading.resetsAt))}` : ''
+        $.ui.toast(
+          step >= 100
+            ? `Đã dùng hết hạn mức 5 giờ tự đặt (${Math.round(r)}%${reset}). Chỉ cảnh báo, không chặn.`
+            : `Đã dùng ${Math.round(r)}% hạn mức 5 giờ${reset}.`,
+          { timeoutMs: 10_000 },
+        )
+      }
+    }
+  }
+  await showStatus($)
+}
+
+export const register: Register = (on, options) => {
+  limitPercent = Math.max(1, Number(options?.limitPercent ?? 100) || 100)
+  days = Math.max(1, Math.min(30, Math.round(Number(options?.days ?? 7) || 7)))
+
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    await $.command.register({ name: 'token-meter', description: 'Mở bảng token theo task và theo model' })
+
+    const stored = (await $.store.get(STORE_FIVE_HOUR)) as FiveHour | undefined
+    if (stored && (await read($, fiveHour)) === null) await update($, fiveHour, () => stored); bump($)
+    const storedWeek = (await $.store.get(STORE_SEVEN_DAY)) as FiveHour | undefined
+    if (storedWeek && (await read($, sevenDay)) === null) await update($, sevenDay, () => storedWeek); bump($)
+    const usage = await $.session.usage()
+    await takeReading($, usage.rateLimits)
+
+    void $.ui.open({ id: PANE, title: TITLE })
+    void scan($)
+    timer?.cancel?.()
+    timer = $.clock.every(POLL_MS, () => void scan($))
+
+    return started
+  })
+
+  on('session.measure', async ($, e, next) => {
+    const result = await next(e)
+    if (e.changed.includes('rateLimits')) await takeReading($, e.rateLimits)
+    return result
+  })
+
+  on('prompt.submit', async ($, e, next) => {
+    const r = ratio(await read($, fiveHour))
+    if (r !== null && r >= 100) $.ui.toast(`Đang vượt hạn mức 5 giờ tự đặt (${Math.round(r)}%).`)
+    return next(e)
+  })
+
+  on('command.run', { command: 'token-meter' }, async $ => {
+    await $.ui.open({ id: PANE, title: TITLE })
+    void refresh($)
+    return { text: `Đã mở bảng token. App gọi vẽ ${renderCalls} lần, mod dựng lại ${renderBuilds} lần.` }
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    renderCalls += 1
+    // App gọi vẽ lại mỗi lần cuộn: dữ liệu chưa đổi thì trả ngay bản đã dựng, không hỏi app gì.
+    const key = `${e.surface}|${dataVersion}|${isLoading}|${Math.floor(Date.now() / 60_000)}`
+    if (key === lastKey && lastTree !== null) return lastTree as never
+    if (isLoading && e.surface !== 'terminal') {
+      const { Box, Text, Progress } = $.ui.resolve(e)
+      const waiting = (
+        <Box flexDirection="column" gap="sm" padding="md" borderStyle="round" borderDimColor alignItems="center">
+          <Progress label="Đang làm mới số liệu…" />
+          <Text size="caption" dimColor>
+            Đang đọc log phiên trên máy, vài giây là xong
+          </Text>
+        </Box>
+      )
+      lastKey = key
+      lastTree = waiting
+      return waiting
+    }
+    const s = await read($, summary)
+    const fh = await read($, fiveHour)
+    const week = await read($, sevenDay)
+    const error = await read($, lastError)
+    const sort = (await read($, sortBy)) as Sort
+    const now = await $.clock.now()
+    renderBuilds += 1
+    const r = ratio(fh)
+
+    const fivePace = fh ? pace(r ?? 0, fh.resetsAt, 5 * HOUR, now) : null
+    const weekPace = week ? pace(week.percentUsed, week.resetsAt, 7 * 24 * HOUR, now) : null
+    const fiveLines = fh
+      ? [
+          fh.resetsAt ? `Reset sau ${countdown(Date.parse(fh.resetsAt) - now)} (${clock(Date.parse(fh.resetsAt))})` : '',
+          `Ngưỡng ${limitPercent}% · chỉ cảnh báo`,
+        ].filter(Boolean)
+      : ['Chờ câu trả lời đầu tiên của model']
+    const weekLines = week
+      ? [
+          week.resetsAt
+            ? `Reset sau ${countdown(Date.parse(week.resetsAt) - now)} (${when(Date.parse(week.resetsAt), now)})`
+            : '',
+          s ? `Máy này ${s.days} ngày: ${fmt(s.models.reduce((n, m) => n + total(m.d7), 0))} token` : '',
+        ].filter(Boolean)
+      : ['Chờ câu trả lời đầu tiên của model']
+
+    const tasks = s
+      ? [...s.tasks]
+          .sort((a, b) => (sort === 'tokens' ? b.d7.c - a.d7.c : b.last - a.last))
+          .slice(0, 10)
+      : []
+    const maxTask = Math.max(0, ...tasks.map(t => t.d7.c))
+    const wkCost = s ? s.models.reduce((n, m) => n + m.wk.c, 0) : 0
+    const h5Cost = s ? s.models.reduce((n, m) => n + m.h5.c, 0) : 0
+    const weekPct = week?.percentUsed ?? null
+    const taskWeek = (t: TaskRow) => planShare(t.wk.c, wkCost, weekPct)
+    const taskFive = (t: TaskRow) => planShare(t.h5.c, h5Cost, r)
+    const headline = (t: TaskRow) => {
+      const share = taskWeek(t)
+      return share !== null && t.wk.n > 0 ? `${planText(share)} tuần` : `${fmt(total(t.d7))} token`
+    }
+
+    if (e.surface === 'terminal') {
+      const { Box, Text, Button, Progress } = $.ui.resolve(e)
+      return (
+        <Box flexDirection="column" gap={1}>
+          <Progress
+            label="5 giờ"
+            value={Math.min(r ?? 0, 100)}
+            max={100}
+            valueText={r === null ? 'chưa có số' : `${Math.round(r)}% · ${fiveLines[0] ?? ''}`}
+            color={levelColor(r ?? 0)}
+          />
+          <Progress
+            label="Tuần"
+            value={Math.min(week?.percentUsed ?? 0, 100)}
+            max={100}
+            valueText={week ? `${Math.round(week.percentUsed)}% · ${weekLines[0] ?? ''}` : 'chưa có số'}
+            color={levelColor(week?.percentUsed ?? 0)}
+          />
+          <Box flexDirection="row" gap={1}>
+            <Button key="sort-recent" label="Gần đây" onPress={() => changeSort($, 'recent')} />
+            <Button key="sort-tokens" label="Tốn nhất" onPress={() => changeSort($, 'tokens')} />
+            <Button key="refresh" label="Làm mới" onPress={() => refresh($)} />
+          </Box>
+          {error && <Text color="error">Lỗi quét log: {error}</Text>}
+          {tasks.map(t => (
+            <Text>
+              {headline(t).padStart(10)} {t.title || t.id.slice(0, 8)} <Text dimColor>· {modelMix(t)}</Text>
+            </Text>
+          ))}
+        </Box>
+      )
+    }
+
+    const { Box, Text, Button, Svg } = $.ui.resolve(e)
+    const bar = (key: string, segs: Seg[]) => <Svg key={key} alt="" source={barSvg(key, segs)} />
+
+    const tree = (
+      <Box flexDirection="column" gap="md" padding="sm">
+        <Box flexDirection="row" gap="sm">
+          {[
+            { key: 'five', title: '5 GIỜ', pct: r, unit: 'hạn mức', lines: fiveLines, pace: fivePace },
+            { key: 'week', title: 'TUẦN NÀY', pct: weekPct, unit: 'gói tuần', lines: weekLines, pace: weekPace },
+          ].map(card => (
+            <Box
+              key={`limit-${card.key}`}
+              flexDirection="column"
+              gap="xs"
+              padding="sm"
+              borderStyle="round"
+              borderDimColor
+              flexGrow={1}
+              flexShrink={1}
+              width="50%"
+            >
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+                <Text size="footnote" weight="semibold" dimColor>
+                  {card.title}
+                </Text>
+                {card.pace && (
+                  <Text size="caption" weight="semibold" color={card.pace.color}>
+                    {card.pace.label}
+                  </Text>
+                )}
+              </Box>
+              <Box flexDirection="row" alignItems="flex-end" gap="xs">
+                <Text size="title" weight="bold" tabular color={card.pct === null ? undefined : levelColor(card.pct)}>
+                  {card.pct === null ? '–' : `${Math.round(card.pct)}%`}
+                </Text>
+                <Text size="caption" dimColor>
+                  {card.unit}
+                </Text>
+              </Box>
+              {bar(
+                `bar-${card.key}`,
+                withTick(
+                  card.pct === null ? [] : [{ pct: Math.min(100, card.pct), color: levelColor(card.pct) }],
+                  card.pace ? card.pace.expected : null,
+                ),
+              )}
+              {card.lines.map(line => (
+                <Text size="caption" dimColor wrap="truncate-end">
+                  {line}
+                </Text>
+              ))}
+            </Box>
+          ))}
+        </Box>
+
+        {s && s.models.length > 0 && (
+          <Box flexDirection="column" gap="xs">
+            <Text size="footnote" weight="semibold" dimColor>
+              THEO MODEL
+            </Text>
+            <Box flexDirection="column" gap="sm" padding="sm" borderStyle="round" borderDimColor>
+              {modelBars(s.models, r, weekPct).map(row => (
+                <Box key={`model-${row.label}`} flexDirection="column" gap="xs">
+                  <Box flexDirection="row" justifyContent="space-between">
+                    <Text size="caption" dimColor>
+                      {row.label}
+                    </Text>
+                    <Text size="caption" weight="semibold" tabular>
+                      {row.total === null ? 'chưa có số' : `${planText(row.total)} ${row.suffix}`}
+                    </Text>
+                  </Box>
+                  {bar(`bar-model-${row.label}`, row.segs)}
+                </Box>
+              ))}
+              <Box flexDirection="row" flexWrap="wrap" columnGap="md" rowGap="xs">
+                {s.models
+                  .filter(m => m.wk.c > 0 || total(m.d7) > 0)
+                  .map(m => {
+                    const share = planShare(m.wk.c, wkCost, weekPct)
+                    return (
+                      <Box key={`legend-${m.model}`} flexDirection="row" gap="xs">
+                        <Text size="caption" color={modelColor(m.model)}>
+                          ●
+                        </Text>
+                        <Text size="caption" dimColor>
+                          {shortModel(m.model)}
+                          {share === null ? '' : ` ${planText(share)} tuần`}
+                        </Text>
+                      </Box>
+                    )
+                  })}
+              </Box>
+            </Box>
+          </Box>
+        )}
+
+        <Box flexDirection="column" gap="xs">
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+            <Text size="footnote" weight="semibold" dimColor>
+              THEO TASK
+            </Text>
+            <Box flexDirection="row" gap="xs">
+              <Button
+                key="sort-recent"
+                label="Gần đây"
+                variant={sort === 'recent' ? 'primary' : 'secondary'}
+                onPress={() => changeSort($, 'recent')}
+              />
+              <Button
+                key="sort-tokens"
+                label="Tốn nhất"
+                variant={sort === 'tokens' ? 'primary' : 'secondary'}
+                onPress={() => changeSort($, 'tokens')}
+              />
+              <Button key="refresh" label="↻" variant="secondary" onPress={() => refresh($)} />
+            </Box>
+          </Box>
+
+          {error && <Text color="error">Lỗi quét log: {error}</Text>}
+          {!s && !error && <Text dimColor>Đang quét log phiên…</Text>}
+
+          {tasks.map(t => (
+            <Box
+              key={`task-${t.id}`}
+              flexDirection="column"
+              gap="xs"
+              padding="sm"
+              borderStyle="round"
+              borderDimColor
+            >
+              <Box flexDirection="row" justifyContent="space-between" gap="sm">
+                <Box flexShrink={1}>
+                  <Text weight="semibold" wrap="truncate-end">
+                    {t.h5.n > 0 ? '● ' : ''}
+                    {t.title || `Chưa đặt tên · ${t.id.slice(0, 8)}`}
+                  </Text>
+                </Box>
+                <Text weight="bold" tabular>
+                  {headline(t)}
+                </Text>
+              </Box>
+              {bar(`bar-task-${t.id}`, taskSegs(t, maxTask))}
+              <Box flexDirection="row" justifyContent="space-between" gap="sm">
+                <Text size="caption" dimColor wrap="truncate-end">
+                  {[t.project, `${fmt(total(t.d7))} token`, modelMix(t)].filter(Boolean).join(' · ')}
+                </Text>
+                <Text size="caption" dimColor>
+                  {t.h5.n > 0 ? `5 giờ: ${taskFive(t) === null ? fmt(total(t.h5)) : planText(taskFive(t) ?? 0)} · ` : ''}
+                  {ago(t.last, now)}
+                </Text>
+              </Box>
+            </Box>
+          ))}
+        </Box>
+
+        {s && (
+          <Text size="caption" dimColor>
+            Máy này · {s.taskCount} task trong {s.days} ngày · cập nhật {clock(s.generatedAt)} · ● = có chạy trong 5
+            giờ qua · % gói là ước tính: lấy % thật của Anthropic chia theo chi phí tương đương (Opus nặng gấp đôi
+            Sonnet, đọc cache rất nhẹ)
+          </Text>
+        )}
+      </Box>
+    )
+    lastKey = key
+    lastTree = tree
+    return tree
+  })
+}
