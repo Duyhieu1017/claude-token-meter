@@ -2,6 +2,8 @@ export type Usage = { in: number; out: number; cr: number; cw: number; n: number
 
 export type ModelRow = { model: string; h5: Usage; today: Usage; d7: Usage; wk: Usage }
 
+export type EffortRow = { effort: string; h5: Usage; today: Usage; d7: Usage; wk: Usage }
+
 export type TaskRow = {
   id: string
   title: string
@@ -12,6 +14,7 @@ export type TaskRow = {
   h5: Usage
   wk: Usage
   models: (Usage & { model: string })[]
+  efforts?: (Usage & { effort: string })[]
 }
 
 export type Summary = {
@@ -22,6 +25,7 @@ export type Summary = {
   wkFrom: number
   taskCount: number
   models: ModelRow[]
+  efforts?: EffortRow[]
   tasks: TaskRow[]
 }
 

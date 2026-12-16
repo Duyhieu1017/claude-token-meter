@@ -4,7 +4,8 @@ Mod cho Claude Code. Panel nằm cạnh khung chat cho biết:
 
 - **Hạn mức 5 giờ và hạn mức tuần**: % đã dùng do chính Anthropic báo về, giờ reset, và đang tiêu nhanh hay chậm so với nhịp đều.
 - **Theo model**: Opus, Sonnet, Haiku mỗi model đã ăn bao nhiêu % gói trong 5 giờ, hôm nay và tuần này.
-- **Theo task**: 10 task (phiên làm việc) tốn nhiều nhất hoặc gần đây nhất, mỗi task chiếm bao nhiêu % gói tuần, dùng model nào.
+- **Theo effort**: các mức effort (low, medium, high, xhigh, max) đã ăn bao nhiêu % gói trong 5 giờ và tuần này.
+- **Theo task**: 10 task (phiên làm việc) tốn nhiều nhất hoặc gần đây nhất, mỗi task chiếm bao nhiêu % gói tuần, dùng model nào, effort nào.
 - **Cảnh báo mềm**: hiện thông báo khi cửa sổ 5 giờ chạm 70%, 90% và 100% ngưỡng anh/chị tự đặt. Chỉ cảnh báo, **không chặn**.
 
 Mọi số liệu tính trên máy của anh/chị, không gửi đi đâu.
@@ -59,7 +60,8 @@ Lúc cài, Claude Code hỏi hai tuỳ chọn (xem mục Cấu hình). Muốn d�
 | Thẻ **TUẦN NÀY** | % hạn mức tuần của gói đã dùng |
 | Vạch xám trên thanh | **Nhịp đều**: nếu tiêu đều cả cửa sổ thì lúc này nên ở mức đó. Nhãn góc phải báo đang nhanh hay chậm hơn bao nhiêu |
 | **THEO MODEL** | Cả thanh là 100% gói; mỗi đoạn màu là phần một model đã dùng. Cam = Opus, xanh dương = Sonnet, xanh lá = Haiku, tím = Fable |
-| **THEO TASK** | Số lớn bên phải là % gói tuần task đó đã dùng. Chấm ● đầu tên là task có chạy trong 5 giờ qua |
+| **THEO EFFORT** | Như THEO MODEL nhưng chia theo mức effort. Màu đậm dần từ low (xanh nhạt) tới max (tím đậm) |
+| **THEO TASK** | Số lớn bên phải là % gói tuần task đó đã dùng. Chấm ● đầu tên là task có chạy trong 5 giờ qua. Dòng chữ nhỏ: dự án, tỉ lệ model, effort chính (hoặc tỉ lệ các mức nếu task dùng lẫn) |
 
 ### Cảnh báo
 
@@ -79,7 +81,7 @@ Ví dụ: đang dùng **Max 20x** mà muốn tự giới hạn ở mức **Max 5
 ## % gói được tính thế nào
 
 1. **% 5 giờ và % tuần** là số thật Anthropic gửi kèm mỗi câu trả lời, giống số trong trang Usage của claude.ai.
-2. Mod đọc log phiên của Claude Code trên máy (`~/.claude/projects/**/*.jsonl`) để biết mỗi câu trả lời thuộc task nào, model nào, bao nhiêu token.
+2. Mod đọc log phiên của Claude Code trên máy (`~/.claude/projects/**/*.jsonl`) để biết mỗi câu trả lời thuộc task nào, model nào, effort nào, bao nhiêu token. Effort lấy theo mức đang áp dụng cho từng câu (kể cả khi đổi giữa phiên).
 3. Token được quy ra **chi phí tương đương theo giá API**: Opus nặng gấp đôi Sonnet, token đọc từ cache chỉ khoảng 5% giá token thường. Sau đó **% thật** được chia cho từng model và task theo tỉ lệ chi phí đó.
 
 Lưu ý:
@@ -87,11 +89,12 @@ Lưu ý:
 - Phần chia cho model và task là **ước tính**. Anthropic không công bố cách quy đổi chính xác.
 - Mod chỉ thấy log **trên máy này**. Nếu cùng tài khoản dùng ở máy khác hoặc chat trên claude.ai trong cùng tuần, phần đó vẫn nằm trong % thật nhưng bị chia cho các task trên máy này.
 - Số token hiển thị **gồm cả token đọc từ cache**, nên trông rất lớn (hàng trăm triệu). Muốn biết task tốn thật bao nhiêu thì xem % gói, đừng xem số token.
+- Effort cao tốn hơn vì model nghĩ nhiều hơn, tức sinh nhiều token output hơn. Phần này đã nằm sẵn trong chi phí tương đương, không cần trọng số riêng cho effort.
 
 ## Dữ liệu và quyền riêng tư
 
-- Mod **chỉ đọc** log phiên trong `~/.claude/projects/`, không đọc nội dung câu hỏi hay câu trả lời, chỉ đọc tên task, thư mục dự án, model và số token.
-- Mod ghi một file tổng hợp ở `~/.claude/token-meter/cache.json`, mỗi lần chỉ đọc phần log mới. Xoá file này cũng không sao; lần sau mod đọc lại từ đầu.
+- Mod **chỉ đọc** log phiên trong `~/.claude/projects/`, không đọc nội dung câu hỏi hay câu trả lời, chỉ đọc tên task, thư mục dự án, model, effort và số token.
+- Mod ghi một file tổng hợp ở `~/.claude/token-meter/cache.json`, mỗi lần chỉ đọc phần log mới. Xoá file này cũng không sao; lần sau mod đọc lại từ đầu (vài giây). Khi lên bản mới có đổi cách lưu, mod cũng tự đọc lại từ đầu một lần.
 - Mod **không gửi** dữ liệu ra mạng.
 
 ## Gỡ cài đặt

@@ -32,7 +32,8 @@ def cost(ev):
     family = ev[2].replace("claude-", "").split("-")[0]
     p_in, p_out, p_cr, p_cw = PRICES.get(family, PRICES["opus"])
     return (ev[3] * p_in + ev[4] * p_out + ev[5] * p_cr + ev[6] * p_cw) / 1e6
-CACHE_VERSION = 2
+EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
+CACHE_VERSION = 3  # 3: thêm effort vào mỗi sự kiện
 
 
 def parse_ts(value):
@@ -102,6 +103,8 @@ def scan_file(path, start, cache):
                 int(usage.get("output_tokens") or 0),
                 int(usage.get("cache_read_input_tokens") or 0),
                 int(usage.get("cache_creation_input_tokens") or 0),
+                # perTurnEffort: mức đổi giữa phiên; không có thì mức của phiên.
+                d.get("perTurnEffort") or d.get("effort") or "?",
             ])
         elif b'"custom-title"' in line or b'"ai-title"' in line:
             try:
@@ -181,7 +184,7 @@ def main():
     today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     today_from = int(today.timestamp() * 1000)
 
-    models, tasks = {}, {}
+    models, tasks, efforts = {}, {}, {}
     for ev in cache["events"]:
         m = models.setdefault(ev[2], {"model": ev[2], "h5": empty(), "today": empty(), "d7": empty(), "wk": empty()})
         add(m["d7"], ev)
@@ -195,11 +198,22 @@ def main():
             "h5": empty(),
             "wk": empty(),
             "models": {},
+            "efforts": {},
         })
         t["first"] = min(t["first"], ev[0])
         t["last"] = max(t["last"], ev[0])
         add(t["d7"], ev)
         add(t["models"].setdefault(ev[2], empty()), ev)
+        eff = ev[7] if len(ev) > 7 else "?"
+        add(t["efforts"].setdefault(eff, empty()), ev)
+        er = efforts.setdefault(eff, {"effort": eff, "h5": empty(), "today": empty(), "d7": empty(), "wk": empty()})
+        add(er["d7"], ev)
+        if ev[0] >= wk_from:
+            add(er["wk"], ev)
+        if ev[0] >= today_from:
+            add(er["today"], ev)
+        if ev[0] >= h5_from:
+            add(er["h5"], ev)
         if ev[0] >= wk_from:
             add(m["wk"], ev)
             add(t["wk"], ev)
@@ -214,6 +228,9 @@ def main():
         t["models"] = sorted(
             ({"model": k, **v} for k, v in t["models"].items()), key=lambda r: total(r), reverse=True
         )
+        t["efforts"] = sorted(
+            ({"effort": k, **v} for k, v in t["efforts"].items()), key=lambda r: r["c"], reverse=True
+        )
     out = {
         "generatedAt": now_ms,
         "days": days,
@@ -222,6 +239,8 @@ def main():
         "wkFrom": wk_from,
         "taskCount": len(task_list),
         "models": sorted(models.values(), key=lambda m: total(m["d7"]), reverse=True),
+        "efforts": [efforts[k] for k in EFFORT_ORDER if k in efforts]
+        + [v for k, v in efforts.items() if k not in EFFORT_ORDER],
         "tasks": task_list[:40],
     }
     json.dump(out, sys.stdout, separators=(",", ":"), ensure_ascii=False)

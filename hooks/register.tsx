@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { FiveHour, ModelRow, Sort, Summary, TaskRow, Usage } from '../types'
+import type { EffortRow, FiveHour, ModelRow, Sort, Summary, TaskRow, Usage } from '../types'
 
 const PANE = 'token-meter'
 const TITLE = 'Token & hạn mức'
@@ -191,6 +191,49 @@ const modelBars = (models: ModelRow[], fivePct: number | null, weekPct: number |
       segs,
     }
   })
+}
+
+const EFFORT_COLORS: Record<string, string> = {
+  low: '#B8C4D9',
+  medium: '#7FA3D9',
+  high: '#9B7BD4',
+  xhigh: '#7A4FC9',
+  max: '#4E2A8E',
+}
+const effortColor = (e: string) => EFFORT_COLORS[e] ?? '#9AA0A6'
+const effortName = (e: string) => (e === '?' ? 'không rõ' : e)
+
+/** Hai hàng theo effort, đơn vị % gói: 5 giờ (gói 5h) và tuần này (gói tuần). */
+const effortBars = (efforts: EffortRow[], fivePct: number | null, weekPct: number | null): ModelBar[] => {
+  const sumC = (pick: (r: EffortRow) => Usage) => efforts.reduce((n, r) => n + pick(r).c, 0)
+  const defs: { label: string; suffix: string; windowPct: number | null; pick: (r: EffortRow) => Usage }[] = [
+    { label: '5 giờ', suffix: 'gói 5h', windowPct: fivePct, pick: r => r.h5 },
+    { label: 'Tuần này', suffix: 'tuần', windowPct: weekPct, pick: r => r.wk },
+  ]
+  return defs.map(d => {
+    const whole = sumC(d.pick)
+    const segs = efforts
+      .map(r => ({ pct: planShare(d.pick(r).c, whole, d.windowPct) ?? 0, color: effortColor(r.effort) }))
+      .filter(seg => seg.pct > 0)
+    return {
+      label: d.label,
+      suffix: d.suffix,
+      total: d.windowPct === null ? null : segs.reduce((n, seg) => n + seg.pct, 0),
+      segs,
+    }
+  })
+}
+
+/** Effort chính của task: mức chiếm nhiều chi phí nhất, kèm % nếu dùng lẫn nhiều mức. */
+const effortMix = (t: TaskRow) => {
+  const list = (t.efforts ?? []).filter(x => x.c > 0)
+  const all = list.reduce((n, x) => n + x.c, 0)
+  if (list.length === 0) return ''
+  if (list.length === 1) return `effort ${effortName(list[0]?.effort ?? '?')}`
+  return list
+    .slice(0, 2)
+    .map(x => `${effortName(x.effort)} ${pctText(x.c, all)}`)
+    .join(' · ')
 }
 
 const modelMix = (t: TaskRow) => {
@@ -611,6 +654,48 @@ export const register: Register = (on, options) => {
           </Box>
         )}
 
+        {s && (s.efforts?.length ?? 0) > 0 && (
+          <Box flexDirection="column" gap="xs">
+            <Text size="footnote" weight="semibold" dimColor>
+              THEO EFFORT
+            </Text>
+            <Box flexDirection="column" gap="sm" padding="sm" borderStyle="round" borderDimColor>
+              {effortBars(s.efforts ?? [], r, weekPct).map(row => (
+                <Box key={`effort-${row.label}`} flexDirection="column" gap="xs">
+                  <Box flexDirection="row" justifyContent="space-between">
+                    <Text size="caption" dimColor>
+                      {row.label}
+                    </Text>
+                    <Text size="caption" weight="semibold" tabular>
+                      {row.total === null ? 'chưa có số' : `${planText(row.total)} ${row.suffix}`}
+                    </Text>
+                  </Box>
+                  {bar(`bar-effort-${row.label}`, row.segs)}
+                </Box>
+              ))}
+              <Box flexDirection="row" flexWrap="wrap" columnGap="md" rowGap="xs">
+                {(s.efforts ?? [])
+                  .filter(x => x.wk.c > 0 || x.d7.c > 0)
+                  .map(x => {
+                    const wkAll = (s.efforts ?? []).reduce((n, y) => n + y.wk.c, 0)
+                    const share = planShare(x.wk.c, wkAll, weekPct)
+                    return (
+                      <Box key={`effort-legend-${x.effort}`} flexDirection="row" gap="xs">
+                        <Text size="caption" color={effortColor(x.effort)}>
+                          ●
+                        </Text>
+                        <Text size="caption" dimColor>
+                          {effortName(x.effort)}
+                          {share === null ? '' : ` ${planText(share)} tuần`}
+                        </Text>
+                      </Box>
+                    )
+                  })}
+              </Box>
+            </Box>
+          </Box>
+        )}
+
         <Box flexDirection="column" gap="xs">
           <Box flexDirection="row" justifyContent="space-between" alignItems="center">
             <Text size="footnote" weight="semibold" dimColor>
@@ -659,7 +744,7 @@ export const register: Register = (on, options) => {
               {bar(`bar-task-${t.id}`, taskSegs(t, maxTask))}
               <Box flexDirection="row" justifyContent="space-between" gap="sm">
                 <Text size="caption" dimColor wrap="truncate-end">
-                  {[t.project, `${fmt(total(t.d7))} token`, modelMix(t)].filter(Boolean).join(' · ')}
+                  {[t.project, modelMix(t), effortMix(t)].filter(Boolean).join(' · ')}
                 </Text>
                 <Text size="caption" dimColor>
                   {t.h5.n > 0 ? `5 giờ: ${taskFive(t) === null ? fmt(total(t.h5)) : planText(taskFive(t) ?? 0)} · ` : ''}
