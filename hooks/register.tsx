@@ -8,7 +8,7 @@ const TITLE = 'Token & hạn mức'
 const STORE_WARNED = 'warned'
 /** Số hạn mức dùng chung cho MỌI phiên và mọi bản mod trên máy (bản đang sửa và bản cài có hai kho
  *  `$.store` riêng — kho riêng từng làm hai nhóm phiên hiện hai số khác nhau). */
-const LIMITS_FILE = '.claude/token-meter/limits.json'
+const LIMITS_FILE = 'token-meter/limits.json'
 const WARN_STEPS = [70, 90, 100]
 const POLL_MS = 60_000
 const HOUR = 3_600_000
@@ -291,9 +291,43 @@ type Limits = { fiveHour: FiveHour | null; sevenDay: FiveHour | null }
 const same = (a: FiveHour | null, b: FiveHour | null) =>
   a === b || (!!a && !!b && a.percentUsed === b.percentUsed && a.resetsAt === b.resetsAt)
 
+/**
+ * Thư mục cấu hình Claude Code: CLAUDE_CONFIG_DIR nếu có, không thì ~/.claude.
+ * Windows thường không có HOME, nên lấy USERPROFILE (C:\Users\<tên>).
+ */
+async function claudeDir($: EngineInterface) {
+  const custom = await $.env.get('CLAUDE_CONFIG_DIR')
+  if (custom) return custom.replace(/[\\/]+$/, '')
+  const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
+  return home ? `${home.replace(/[\\/]+$/, '')}/.claude` : null
+}
+
+/** Lệnh python dùng được, dò một lần: python3 (macOS/Linux), rồi python, rồi py -3 (Windows). */
+let pythonArgv: string[] | null = null
+
+async function findPython($: EngineInterface) {
+  if (pythonArgv) return pythonArgv
+  const candidates = [['python3'], ['python'], ['py', '-3']]
+  for (const argv of candidates) {
+    try {
+      // Lối tắt python3 của Microsoft Store chạy được nhưng không in "3": phải kiểm đầu ra.
+      const { exitCode, stdout } = await $.process.run([...argv, '-c', 'import sys; print(sys.version_info[0])'], {
+        timeoutMs: 15_000,
+      })
+      if (exitCode === 0 && stdout.trim() === '3') {
+        pythonArgv = argv
+        return argv
+      }
+    } catch {
+      // không có lệnh này, thử lệnh sau
+    }
+  }
+  throw new Error('Không tìm thấy Python 3 (đã thử python3, python, py -3)')
+}
+
 async function limitsPath($: EngineInterface) {
-  const home = await $.env.get('HOME')
-  return home ? `${home}/${LIMITS_FILE}` : null
+  const dir = await claudeDir($)
+  return dir ? `${dir}/${LIMITS_FILE}` : null
 }
 
 async function loadLimits($: EngineInterface): Promise<Limits> {
@@ -415,15 +449,16 @@ async function scan($: EngineInterface, force = false) {
   // Số 5 giờ / tuần chung của cả máy: phiên rảnh cũng thấy số phiên khác vừa nhận.
   await syncLimits($)
   try {
-    const home = await $.env.get('HOME')
-    if (!home) throw new Error('Không đọc được HOME')
+    const dir = await claudeDir($)
+    if (!dir) throw new Error('Không tìm thấy thư mục người dùng (HOME / USERPROFILE)')
+    const python = await findPython($)
     const { exitCode, stdout, stderr } = await $.process.run(
       [
-        'python3',
+        ...python,
         '-I',
         `${$.plugin.root}/scripts/scan.py`,
-        `${home}/.claude/projects`,
-        `${home}/.claude/token-meter/cache.json`,
+        `${dir}/projects`,
+        `${dir}/token-meter/cache.json`,
         String(days),
       ],
       { timeoutMs: 300_000 },

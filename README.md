@@ -13,11 +13,13 @@ Mọi số liệu tính trên máy của anh/chị, không gửi đi đâu.
 
 - **Claude Code** bản mới: app desktop (tab Code), CLI trong terminal, hoặc extension VS Code.
 - Đăng nhập bằng **gói Pro / Max / Team** của claude.ai. Nếu dùng API key thì không có số % hạn mức; panel chỉ hiện số token.
-- **python3** trên máy. macOS và đa số máy Linux có sẵn. Kiểm tra bằng:
+- **Python 3** trên máy. macOS và đa số máy Linux có sẵn. Kiểm tra bằng:
 
 ```bash
 python3 --version
 ```
+
+**Windows:** cài Python 3 từ python.org hoặc Microsoft Store, rồi kiểm tra bằng `python --version` hoặc `py -3 --version`. Mod tự dò lần lượt `python3`, `python`, `py -3`, và bỏ qua lối tắt `python3` của Microsoft Store nếu nó chưa cài Python thật. Thư mục dữ liệu lấy từ `USERPROFILE` (`C:\Users\<tên>\.claude`) khi máy không có biến `HOME`.
 
 ## Cài đặt
 
@@ -112,7 +114,7 @@ rm -rf ~/.claude/token-meter
 
 | Hiện tượng | Cách xử lý |
 |---|---|
-| Panel ghi "Lỗi quét log: … python3" | Cài python3, rồi bấm ↻ |
+| Panel ghi "Không tìm thấy Python 3" | Cài Python 3 (Windows: python.org hoặc Microsoft Store), mở lại phiên rồi bấm ↻ |
 | Thẻ 5 GIỜ / TUẦN NÀY ghi "–" hoặc "chưa có số" | Gửi một câu cho Claude trong phiên; số hiện sau câu trả lời đầu tiên. Dùng API key thì không có số này |
 | Không thấy panel | Gõ `/token-meter` |
 | Danh sách task trống | Máy chưa có phiên Claude Code nào trong số ngày đã đặt |

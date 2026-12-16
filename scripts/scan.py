@@ -46,7 +46,7 @@ def parse_ts(value):
 
 def load_cache(path):
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
         if data.get("version") == CACHE_VERSION:
             return data
@@ -62,9 +62,19 @@ def save_cache(path, cache):
     # (nguyên tử) — phiên nào ghi sau thì thắng, cache không bao giờ dở dang.
     fd, tmp = tempfile.mkstemp(prefix=".cache-", suffix=".tmp", dir=os.path.dirname(path))
     try:
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(cache, fh, separators=(",", ":"))
-        os.replace(tmp, path)
+        # Windows không cho thay file mà tiến trình khác đang mở: thử lại vài lần, vẫn kẹt thì
+        # bỏ lần ghi này (lần quét sau ghi bù, cache chỉ là bản tăng dần).
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    os.unlink(tmp)
+                    break
+                time.sleep(0.2)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -273,7 +283,10 @@ def main():
         "combos": sorted(combos.values(), key=lambda r: (r["wk"]["c"], r["d7"]["c"]), reverse=True),
         "tasks": task_list[:40],
     }
-    json.dump(out, sys.stdout, separators=(",", ":"), ensure_ascii=False)
+    # Ghi bytes UTF-8 thẳng ra stdout: trên Windows stdout mặc định là cp1252, tên task tiếng Việt
+    # sẽ ném UnicodeEncodeError. `-I` bỏ qua PYTHONUTF8 nên phải tự mã hoá ở đây.
+    sys.stdout.buffer.write(json.dumps(out, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+    sys.stdout.flush()
 
 
 if __name__ == "__main__":

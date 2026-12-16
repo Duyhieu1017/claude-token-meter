@@ -68,8 +68,17 @@ function setup(
   on('clock.every', () => ({ value: undefined }))
   on('clock.sleep', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
-  on('env.get', () => ({ value: '/home/test' }))
-  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify(SUMMARY), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/test' : undefined }))
+  on('process.run', (_, e) => ({
+    value: {
+      exitCode: 0,
+      // Lần dò python (`-c`) trả "3"; lần chạy scan.py trả bảng tổng hợp.
+      stdout: e.argv.includes('-c') ? '3\n' : JSON.stringify(SUMMARY),
+      stderr: '',
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  }))
   on('fs.read', (_, e) => {
     const text = files.get(e.path)
     if (text === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
@@ -167,8 +176,17 @@ test('bảng hiện cửa sổ 5 giờ và task, cảnh báo khi qua 70%', async
   on('clock.every', () => ({ value: undefined }))
   on('clock.sleep', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
-  on('env.get', () => ({ value: '/home/test' }))
-  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify(SUMMARY), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/test' : undefined }))
+  on('process.run', (_, e) => ({
+    value: {
+      exitCode: 0,
+      // Lần dò python (`-c`) trả "3"; lần chạy scan.py trả bảng tổng hợp.
+      stdout: e.argv.includes('-c') ? '3\n' : JSON.stringify(SUMMARY),
+      stderr: '',
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  }))
   on('store.get', (_, e) => {
     const held = store.get(e.key)
     return { value: held?.value, version: held?.version ?? 0 }
@@ -194,4 +212,39 @@ test('bảng hiện cửa sổ 5 giờ và task, cảnh báo khi qua 70%', async
     await ui.unmount()
   }
   expect(toasts.some(t => t.includes('75%'))).toBe(true)
+})
+
+test('Windows: không có HOME thì dùng USERPROFILE, python3 là lối tắt Store thì dùng python', async ($, on) => {
+  const runs: string[][] = []
+  on('fs.read', () => {
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+  })
+  on('fs.write', () => ({ value: undefined }))
+  on('command.register', () => ({ value: { command: 'token-meter' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
+  on('clock.now', () => ({ value: Date.parse('2026-12-16T03:00:00Z') }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('store.get', () => ({ value: undefined, version: 0 }))
+  on('store.set', () => ({ value: { isSet: true, version: 1 } }))
+  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:\\Users\\chi' : undefined }))
+  on('process.run', (_, e) => {
+    runs.push([...e.argv])
+    // Lối tắt Store: chạy được nhưng không in phiên bản, thoát mã 9009.
+    if (e.argv[0] === 'python3') return { value: { exitCode: 9009, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    const stdout = e.argv.includes('-c') ? '3\n' : JSON.stringify(SUMMARY)
+    return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  // Quét chạy nền sau session.start: nhường lượt cho tới khi lệnh scan.py được gọi.
+  for (let i = 0; i < 500 && !runs.some(r => r.includes('-I')); i++) await Promise.resolve()
+
+  const scanRun = runs.find(r => r.includes('-I'))
+  expect(scanRun?.[0]).toBe('python')
+  expect(scanRun).toContain('C:\\Users\\chi/.claude/projects')
+  expect(scanRun).toContain('C:\\Users\\chi/.claude/token-meter/cache.json')
 })
