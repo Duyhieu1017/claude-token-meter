@@ -12,6 +12,7 @@ Cách dùng: scan.py <thư mục projects> <file cache> [số ngày giữ] [mố
 import json
 import os
 import sys
+import tempfile
 import time
 from datetime import datetime
 
@@ -56,10 +57,20 @@ def load_cache(path):
 
 def save_cache(path, cache):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(cache, fh, separators=(",", ":"))
-    os.replace(tmp, path)
+    # Mỗi lần ghi một file tạm riêng: nhiều phiên quét cùng lúc từng dùng chung `cache.json.tmp`,
+    # phiên đổi tên trước làm mất file của phiên sau (FileNotFoundError). Ghi xong mới đổi tên
+    # (nguyên tử) — phiên nào ghi sau thì thắng, cache không bao giờ dở dang.
+    fd, tmp = tempfile.mkstemp(prefix=".cache-", suffix=".tmp", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(cache, fh, separators=(",", ":"))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def scan_file(path, start, cache):
