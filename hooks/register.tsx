@@ -5,9 +5,10 @@ import type { EffortRow, FiveHour, ModelRow, Sort, Summary, TaskRow, Usage } fro
 
 const PANE = 'token-meter'
 const TITLE = 'Token & hạn mức'
-const STORE_FIVE_HOUR = 'fiveHour'
-const STORE_SEVEN_DAY = 'sevenDay'
 const STORE_WARNED = 'warned'
+/** Số hạn mức dùng chung cho MỌI phiên và mọi bản mod trên máy (bản đang sửa và bản cài có hai kho
+ *  `$.store` riêng — kho riêng từng làm hai nhóm phiên hiện hai số khác nhau). */
+const LIMITS_FILE = '.claude/token-meter/limits.json'
 const WARN_STEPS = [70, 90, 100]
 const POLL_MS = 60_000
 const HOUR = 3_600_000
@@ -270,8 +271,96 @@ function ratio(fh: FiveHour | null) {
   return fh ? (fh.percentUsed / limitPercent) * 100 : null
 }
 
+/**
+ * Gộp hai số của CÙNG một loại cửa sổ. Không so theo lúc ghi: `rateLimits` là số của lần trả lời gần
+ * nhất của CHÍNH phiên đó, phiên rảnh mở lại mang số cũ hàng giờ. So theo cửa sổ:
+ * - mốc reset cách nhau từ nửa độ dài cửa sổ trở lên ⇒ hai cửa sổ khác nhau, cửa sổ muộn hơn thắng;
+ * - cùng cửa sổ ⇒ phần trăm lớn hơn thắng (trong một cửa sổ chỉ tăng, số cũ luôn nhỏ hơn).
+ */
+export function mergeReading(a: FiveHour | null | undefined, b: FiveHour | null | undefined, windowMs: number) {
+  if (!a) return b ?? null
+  if (!b) return a
+  const ta = a.resetsAt ? Date.parse(a.resetsAt) : NaN
+  const tb = b.resetsAt ? Date.parse(b.resetsAt) : NaN
+  if (Number.isNaN(ta) || Number.isNaN(tb)) return Number.isNaN(tb) ? a : b
+  if (Math.abs(ta - tb) >= windowMs / 2) return ta > tb ? a : b
+  if (a.percentUsed !== b.percentUsed) return a.percentUsed > b.percentUsed ? a : b
+  return a.readAt >= b.readAt ? a : b
+}
+
+/** Cửa sổ đã qua mốc reset ⇒ số cũ không còn nghĩa: coi như 0% của cửa sổ mới, chờ số mới. */
+export function current(r: FiveHour | null, windowMs: number, now: number): FiveHour | null {
+  if (!r?.resetsAt) return r
+  const end = Date.parse(r.resetsAt)
+  if (now < end) return r
+  const next = end + Math.ceil((now - end + 1) / windowMs) * windowMs
+  return { percentUsed: 0, resetsAt: new Date(next).toISOString(), readAt: r.readAt }
+}
+
+type Limits = { fiveHour: FiveHour | null; sevenDay: FiveHour | null }
+
+const same = (a: FiveHour | null, b: FiveHour | null) =>
+  a === b || (!!a && !!b && a.percentUsed === b.percentUsed && a.resetsAt === b.resetsAt)
+
+async function limitsPath($: EngineInterface) {
+  const home = await $.env.get('HOME')
+  return home ? `${home}/${LIMITS_FILE}` : null
+}
+
+async function loadLimits($: EngineInterface): Promise<Limits> {
+  const path = await limitsPath($)
+  if (!path) return { fiveHour: null, sevenDay: null }
+  try {
+    const raw = JSON.parse(await $.fs.read(path)) as Partial<Limits>
+    return { fiveHour: raw.fiveHour ?? null, sevenDay: raw.sevenDay ?? null }
+  } catch {
+    // Chưa có file, hoặc đọc trúng lúc phiên khác đang ghi dở — lượt sau đọc lại.
+    return { fiveHour: null, sevenDay: null }
+  }
+}
+
+/**
+ * Gộp `incoming` (số phiên này vừa có) với file chung và số đang hiện, ghi lại file khi kết quả tốt
+ * hơn file, rồi hiện kết quả. Hai phiên ghi chồng nhau thì lượt gộp sau của phiên kia ghi bù — gộp
+ * chỉ đi một chiều nên file luôn về số đúng.
+ */
+async function syncLimits($: EngineInterface, incoming: Partial<Limits> = {}) {
+  const file = await loadLimits($)
+  const shown: Limits = { fiveHour: await read($, fiveHour), sevenDay: await read($, sevenDay) }
+  const merged: Limits = {
+    fiveHour: mergeReading(mergeReading(file.fiveHour, shown.fiveHour, 5 * HOUR), incoming.fiveHour, 5 * HOUR),
+    sevenDay: mergeReading(
+      mergeReading(file.sevenDay, shown.sevenDay, 7 * 24 * HOUR),
+      incoming.sevenDay,
+      7 * 24 * HOUR,
+    ),
+  }
+  if (!same(merged.fiveHour, file.fiveHour) || !same(merged.sevenDay, file.sevenDay)) {
+    const path = await limitsPath($)
+    if (path) {
+      try {
+        await $.fs.write(path, JSON.stringify(merged))
+      } catch {
+        // Ghi hỏng (file đang bận) — lượt sau ghi lại.
+      }
+    }
+  }
+  let changed = false
+  if (!same(merged.fiveHour, shown.fiveHour)) {
+    await update($, fiveHour, () => merged.fiveHour)
+    changed = true
+  }
+  if (!same(merged.sevenDay, shown.sevenDay)) {
+    await update($, sevenDay, () => merged.sevenDay)
+    changed = true
+  }
+  if (changed) bump($)
+  return merged
+}
+
 async function showStatus($: EngineInterface) {
-  const fh = await read($, fiveHour)
+  const now = await $.clock.now()
+  const fh = current(await read($, fiveHour), 5 * HOUR, now)
   const s = await read($, summary)
   const parts: string[] = []
   const r = ratio(fh)
@@ -279,7 +368,7 @@ async function showStatus($: EngineInterface) {
     const reset = fh.resetsAt ? ` · reset ${clock(Date.parse(fh.resetsAt))}` : ''
     parts.push(`5h: ${Math.round(r)}% hạn mức${reset}`)
   }
-  const week = await read($, sevenDay)
+  const week = current(await read($, sevenDay), 7 * 24 * HOUR, now)
   if (week) parts.push(`tuần: ${Math.round(week.percentUsed)}% gói`)
   if (s) {
     const h5 = s.models.reduce((n, m) => n + total(m.h5), 0)
@@ -290,7 +379,11 @@ async function showStatus($: EngineInterface) {
 
 /** Mốc đầu cửa sổ thật = resetsAt - độ dài cửa sổ; 0 nếu chưa có số. */
 async function windowStart($: EngineInterface, which: 'h5' | 'wk') {
-  const reading = which === 'h5' ? await read($, fiveHour) : await read($, sevenDay)
+  const now = await $.clock.now()
+  const reading =
+    which === 'h5'
+      ? current(await read($, fiveHour), 5 * HOUR, now)
+      : current(await read($, sevenDay), 7 * 24 * HOUR, now)
   if (!reading?.resetsAt) return 0
   return Date.parse(reading.resetsAt) - (which === 'h5' ? 5 * HOUR : 7 * 24 * HOUR)
 }
@@ -322,23 +415,16 @@ async function changeSort($: EngineInterface, next: Sort) {
   }
 }
 
+/** Lượt quét chạy nền: phiên đã đóng giữa chừng thì bỏ qua, không thành lỗi chưa bắt. */
+function scanQuiet($: EngineInterface) {
+  return scan($).catch(() => undefined)
+}
+
 async function scan($: EngineInterface, force = false) {
   if (isScanning) return
   isScanning = true
-  // Lấy số 5 giờ / tuần mới nhất mà bất kỳ phiên nào trên máy vừa ghi vào store,
-  // để panel cập nhật cả khi phiên này đang rảnh.
-  const storedFive = (await $.store.get(STORE_FIVE_HOUR)) as FiveHour | undefined
-  const currentFive = await read($, fiveHour)
-  if (storedFive && (!currentFive || storedFive.readAt > currentFive.readAt)) {
-    await update($, fiveHour, () => storedFive)
-    bump($)
-  }
-  const storedWeek = (await $.store.get(STORE_SEVEN_DAY)) as FiveHour | undefined
-  const currentWeek = await read($, sevenDay)
-  if (storedWeek && (!currentWeek || storedWeek.readAt > currentWeek.readAt)) {
-    await update($, sevenDay, () => storedWeek)
-    bump($)
-  }
+  // Số 5 giờ / tuần chung của cả máy: phiên rảnh cũng thấy số phiên khác vừa nhận.
+  await syncLimits($)
   try {
     const home = await $.env.get('HOME')
     if (!home) throw new Error('Không đọc được HOME')
@@ -378,22 +464,17 @@ async function takeReading(
 $: EngineInterface,
 limits: { kind: string; percentUsed: number; resetsAt?: string }[],
 ) {
-  const seven = limits.find(l => l.kind === 'seven_day')
-  if (seven) {
-    const weekly: FiveHour = { percentUsed: seven.percentUsed, resetsAt: seven.resetsAt, readAt: await $.clock.now() }
-    await update($, sevenDay, () => weekly)
-    bump($)
-    await $.store.set(STORE_SEVEN_DAY, weekly)
+  const now = await $.clock.now()
+  const pick = (kind: string): FiveHour | null => {
+    const l = limits.find(x => x.kind === kind)
+    return l ? { percentUsed: l.percentUsed, resetsAt: l.resetsAt, readAt: now } : null
   }
-  const five = limits.find(l => l.kind === 'five_hour')
-  if (!five) {
+  const merged = await syncLimits($, { fiveHour: pick('five_hour'), sevenDay: pick('seven_day') })
+  const reading = current(merged.fiveHour, 5 * HOUR, now)
+  if (!reading) {
     await showStatus($)
     return
   }
-  const reading: FiveHour = { percentUsed: five.percentUsed, resetsAt: five.resetsAt, readAt: await $.clock.now() }
-  await update($, fiveHour, () => reading)
-  bump($)
-  await $.store.set(STORE_FIVE_HOUR, reading)
 
   // Cảnh báo mỗi mốc một lần trong một cửa sổ 5 giờ, chung mọi phiên trên máy.
   const r = ratio(reading) ?? 0
@@ -431,17 +512,13 @@ export const register: Register = (on, options) => {
     const started = await next(e)
     await $.command.register({ name: 'token-meter', description: 'Mở bảng token theo task và theo model' })
 
-    const stored = (await $.store.get(STORE_FIVE_HOUR)) as FiveHour | undefined
-    if (stored && (await read($, fiveHour)) === null) await update($, fiveHour, () => stored); bump($)
-    const storedWeek = (await $.store.get(STORE_SEVEN_DAY)) as FiveHour | undefined
-    if (storedWeek && (await read($, sevenDay)) === null) await update($, sevenDay, () => storedWeek); bump($)
     const usage = await $.session.usage()
     await takeReading($, usage.rateLimits)
 
     void $.ui.open({ id: PANE, title: TITLE })
-    void scan($)
+    void scanQuiet($)
     timer?.cancel?.()
-    timer = $.clock.every(POLL_MS, () => void scan($))
+    timer = $.clock.every(POLL_MS, () => void scanQuiet($))
 
     return started
   })
@@ -453,14 +530,19 @@ export const register: Register = (on, options) => {
   })
 
   on('prompt.submit', async ($, e, next) => {
-    const r = ratio(await read($, fiveHour))
-    if (r !== null && r >= 100) $.ui.toast(`Đang vượt hạn mức 5 giờ tự đặt (${Math.round(r)}%).`)
+    // Chỉ nhắc — đọc số hỏng thì vẫn gửi câu lệnh, không bao giờ chặn người dùng.
+    try {
+      const r = ratio(current(await read($, fiveHour), 5 * HOUR, await $.clock.now()))
+      if (r !== null && r >= 100) $.ui.toast(`Đang vượt hạn mức 5 giờ tự đặt (${Math.round(r)}%).`)
+    } catch {
+      // bỏ qua
+    }
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'token-meter' }, async $ => {
     await $.ui.open({ id: PANE, title: TITLE })
-    void refresh($)
+    void refresh($).catch(() => undefined)
     return { text: `Đã mở bảng token. App gọi vẽ ${renderCalls} lần, mod dựng lại ${renderBuilds} lần.` }
   })
 
@@ -484,11 +566,11 @@ export const register: Register = (on, options) => {
       return waiting
     }
     const s = await read($, summary)
-    const fh = await read($, fiveHour)
-    const week = await read($, sevenDay)
+    const now = await $.clock.now()
+    const fh = current(await read($, fiveHour), 5 * HOUR, now)
+    const week = current(await read($, sevenDay), 7 * 24 * HOUR, now)
     const error = await read($, lastError)
     const sort = (await read($, sortBy)) as Sort
-    const now = await $.clock.now()
     renderBuilds += 1
     const r = ratio(fh)
 

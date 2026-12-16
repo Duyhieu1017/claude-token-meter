@@ -1,6 +1,6 @@
 {
   "name": "token-meter",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Theo dõi token và % gói Claude theo task, theo model; cảnh báo mềm khi gần hết hạn mức 5 giờ",
   "author": {
     "name": "Duyhieu1017"

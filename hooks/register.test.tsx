@@ -1,3 +1,4 @@
+import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 const PANE = {
@@ -44,9 +45,105 @@ const SUMMARY = {
   ],
 }
 
+type Reading = { percentUsed: number; resetsAt?: string; readAt: number }
+
+/** Dựng các handler chung; `files` là ổ đĩa giả cho file số hạn mức dùng chung. */
+function setup(
+  on: On,
+  usage: { kind: string; percentUsed: number; resetsAt?: string }[],
+  files: Map<string, string>,
+  toasts: string[],
+) {
+  const store = new Map<string, { value: unknown; version: number }>()
+  on('command.register', () => ({ value: { command: 'token-meter' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: usage } }))
+  on('clock.now', () => ({ value: Date.parse('2026-12-16T03:00:00Z') }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('env.get', () => ({ value: '/home/test' }))
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify(SUMMARY), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    return { value: text }
+  })
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('store.get', (_, e) => {
+    const held = store.get(e.key)
+    return { value: held?.value, version: held?.version ?? 0 }
+  })
+  on('store.set', (_, e) => {
+    const version = (store.get(e.key)?.version ?? 0) + 1
+    store.set(e.key, { value: e.value, version })
+    return { value: { isSet: true, version } }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text ?? '')
+    return { value: undefined }
+  })
+}
+
+const LIMITS = '/home/test/.claude/token-meter/limits.json'
+
+test('phiên rảnh mở lại không lấy số cũ đè số mới của phiên khác', async ($, on) => {
+  const files = new Map<string, string>()
+  // Phiên khác vừa ghi 99% của cửa sổ 5 giờ hiện tại; tuần cùng cửa sổ 69%.
+  const fresh = {
+    fiveHour: { percentUsed: 99, resetsAt: '2026-12-16T05:00:00Z', readAt: 1 },
+    sevenDay: { percentUsed: 69, resetsAt: '2026-12-18T08:00:00Z', readAt: 1 },
+  }
+  files.set(LIMITS, JSON.stringify(fresh))
+  // Phiên này mang số cũ từ lần trả lời gần nhất của nó: cùng cửa sổ nhưng thấp hơn,
+  // và một số tuần của cửa sổ TRƯỚC.
+  setup(on, [
+    { kind: 'five_hour', percentUsed: 91, resetsAt: '2026-12-16T05:00:00Z' },
+    { kind: 'seven_day', percentUsed: 90, resetsAt: '2026-12-11T08:00:00Z' },
+  ], files, [])
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const saved = JSON.parse(files.get(LIMITS) ?? '{}') as { fiveHour: Reading; sevenDay: Reading }
+  expect(saved.fiveHour.percentUsed).toBe(99)
+  expect(saved.sevenDay.percentUsed).toBe(69)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text' }))?.text).toContain('99%')
+  await ui.unmount()
+})
+
+test('cửa sổ mới hơn thắng, và phiên có số mới ghi vào file chung', async ($, on) => {
+  const files = new Map<string, string>()
+  files.set(LIMITS, JSON.stringify({
+    fiveHour: { percentUsed: 99, resetsAt: '2026-12-16T00:00:00Z', readAt: 1 },
+    sevenDay: null,
+  }))
+  setup(on, [{ kind: 'five_hour', percentUsed: 12, resetsAt: '2026-12-16T05:00:00Z' }], files, [])
+
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const saved = JSON.parse(files.get(LIMITS) ?? '{}') as { fiveHour: Reading }
+  expect(saved.fiveHour.percentUsed).toBe(12)
+  expect(saved.fiveHour.resetsAt).toBe('2026-12-16T05:00:00Z')
+})
+
 test('bảng hiện cửa sổ 5 giờ và task, cảnh báo khi qua 70%', async ($, on) => {
   const toasts: string[] = []
   const store = new Map<string, { value: unknown; version: number }>()
+  const files = new Map<string, string>()
+  on('fs.read', (_, e) => {
+    const text = files.get(e.path)
+    if (text === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    return { value: text }
+  })
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
 
   on('command.register', () => ({ value: { command: 'token-meter' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))

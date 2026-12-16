@@ -47,7 +47,7 @@ Lúc cài, Claude Code hỏi hai tuỳ chọn (xem mục Cấu hình). Muốn d�
 ## Sử dụng
 
 - Mở một phiên mới: panel **Token & hạn mức** tự mở cạnh khung chat. Lỡ đóng thì gõ `/token-meter` để mở lại.
-- **Số % 5 giờ và tuần** hiện sau câu trả lời đầu tiên của model trong phiên. Phiên nào trên máy nhận câu trả lời thì panel ở mọi phiên đều cập nhật theo.
+- **Số % 5 giờ và tuần** dùng chung cho mọi phiên trên máy (file `~/.claude/token-meter/limits.json`). Phiên nào nhận câu trả lời thì panel ở mọi phiên cập nhật theo trong vòng một phút. Phiên rảnh mở lại không làm số tụt về số cũ: hai số cùng cửa sổ thì lấy số lớn hơn, khác cửa sổ thì lấy cửa sổ mới hơn. Qua giờ reset mà chưa có câu trả lời mới thì hiện 0% của cửa sổ mới.
 - **Nút Gần đây / Tốn nhất** đổi cách xếp danh sách task. **Nút ↻** đọc lại log ngay. Trong lúc làm mới, panel hiện màn chờ vài giây.
 - Mod tự đọc lại log mỗi phút. Số liệu không đổi thì panel giữ nguyên, không vẽ lại.
 - **Status line** dưới ô nhập luôn hiện tóm tắt, ví dụ: `5h: 62% hạn mức · reset 14:30 · tuần: 41% gói · 120M token/5h`.
