@@ -261,20 +261,20 @@ function ratio(fh: FiveHour | null) {
 }
 
 /**
- * Gộp hai số của CÙNG một loại cửa sổ. Không so theo lúc ghi: `rateLimits` là số của lần trả lời gần
- * nhất của CHÍNH phiên đó, phiên rảnh mở lại mang số cũ hàng giờ. So theo cửa sổ:
- * - mốc reset cách nhau từ nửa độ dài cửa sổ trở lên ⇒ hai cửa sổ khác nhau, cửa sổ muộn hơn thắng;
- * - cùng cửa sổ ⇒ phần trăm lớn hơn thắng (trong một cửa sổ chỉ tăng, số cũ luôn nhỏ hơn).
+ * Gộp hai số của CÙNG một loại cửa sổ: số đọc MỚI NHẤT thắng.
+ *
+ * Không so theo % hay mốc reset: % tuần có lúc giảm và mốc reset có lúc dời (17/12 thấy 96% / reset
+ * 21:00 cũ đè 91% / reset 15:00 thật). Chống số cũ bằng cách khác: số một phiên chỉ được đóng dấu
+ * thời gian thật khi phiên đó vừa gửi câu lệnh (xem `hasPrompted`); số phiên rảnh mang theo lúc mở
+ * lại mang dấu 0 nên luôn thua.
  */
-export function mergeReading(a: FiveHour | null | undefined, b: FiveHour | null | undefined, windowMs: number) {
+export function mergeReading(a: FiveHour | null | undefined, b: FiveHour | null | undefined, now: number) {
   if (!a) return b ?? null
   if (!b) return a
-  const ta = a.resetsAt ? Date.parse(a.resetsAt) : NaN
-  const tb = b.resetsAt ? Date.parse(b.resetsAt) : NaN
-  if (Number.isNaN(ta) || Number.isNaN(tb)) return Number.isNaN(tb) ? a : b
-  if (Math.abs(ta - tb) >= windowMs / 2) return ta > tb ? a : b
-  if (a.percentUsed !== b.percentUsed) return a.percentUsed > b.percentUsed ? a : b
-  return a.readAt >= b.readAt ? a : b
+  // Số của cửa sổ đã qua mốc reset luôn thua số của cửa sổ còn hiệu lực, dù đọc trước hay sau.
+  const ended = (r: FiveHour) => !!r.resetsAt && Date.parse(r.resetsAt) <= now
+  if (ended(a) !== ended(b)) return ended(a) ? b : a
+  return b.readAt > a.readAt ? b : a
 }
 
 /** Cửa sổ đã qua mốc reset ⇒ số cũ không còn nghĩa: coi như 0% của cửa sổ mới, chờ số mới. */
@@ -304,6 +304,9 @@ async function claudeDir($: EngineInterface) {
 
 /** Lệnh python dùng được, dò một lần: python3 (macOS/Linux), rồi python, rồi py -3 (Windows). */
 let pythonArgv: string[] | null = null
+
+/** Phiên này đã gửi câu lệnh nào chưa: chỉ khi đó số hạn mức đọc được mới chắc là số mới. */
+let hasPrompted = false
 
 async function findPython($: EngineInterface) {
   if (pythonArgv) return pythonArgv
@@ -349,14 +352,11 @@ async function loadLimits($: EngineInterface): Promise<Limits> {
  */
 async function syncLimits($: EngineInterface, incoming: Partial<Limits> = {}) {
   const file = await loadLimits($)
+  const now = await $.clock.now()
   const shown: Limits = { fiveHour: await read($, fiveHour), sevenDay: await read($, sevenDay) }
   const merged: Limits = {
-    fiveHour: mergeReading(mergeReading(file.fiveHour, shown.fiveHour, 5 * HOUR), incoming.fiveHour, 5 * HOUR),
-    sevenDay: mergeReading(
-      mergeReading(file.sevenDay, shown.sevenDay, 7 * 24 * HOUR),
-      incoming.sevenDay,
-      7 * 24 * HOUR,
-    ),
+    fiveHour: mergeReading(mergeReading(file.fiveHour, shown.fiveHour, now), incoming.fiveHour, now),
+    sevenDay: mergeReading(mergeReading(file.sevenDay, shown.sevenDay, now), incoming.sevenDay, now),
   }
   if (!same(merged.fiveHour, file.fiveHour) || !same(merged.sevenDay, file.sevenDay)) {
     const path = await limitsPath($)
@@ -489,9 +489,12 @@ $: EngineInterface,
 limits: { kind: string; percentUsed: number; resetsAt?: string }[],
 ) {
   const now = await $.clock.now()
+  // Chưa gửi câu nào trong phiên này ⇒ số này là của lần trả lời cũ (có khi hàng giờ trước):
+  // đóng dấu 0 để nó chỉ lấp chỗ trống, không đè số mới của phiên khác.
+  const stamp = hasPrompted ? now : 0
   const pick = (kind: string): FiveHour | null => {
     const l = limits.find(x => x.kind === kind)
-    return l ? { percentUsed: l.percentUsed, resetsAt: l.resetsAt, readAt: now } : null
+    return l ? { percentUsed: l.percentUsed, resetsAt: l.resetsAt, readAt: stamp } : null
   }
   const merged = await syncLimits($, { fiveHour: pick('five_hour'), sevenDay: pick('seven_day') })
   const reading = current(merged.fiveHour, 5 * HOUR, now)
@@ -554,6 +557,7 @@ export const register: Register = (on, options) => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    hasPrompted = true
     // Chỉ nhắc — đọc số hỏng thì vẫn gửi câu lệnh, không bao giờ chặn người dùng.
     try {
       const r = ratio(current(await read($, fiveHour), 5 * HOUR, await $.clock.now()))

@@ -1,6 +1,8 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
+import { mergeReading } from './register'
+
 const PANE = {
   plugin: 'token-meter',
   component: 'Pane',
@@ -130,7 +132,7 @@ test('phiên rảnh mở lại không lấy số cũ đè số mới của phiê
   await ui.unmount()
 })
 
-test('cửa sổ mới hơn thắng, và phiên có số mới ghi vào file chung', async ($, on) => {
+test('số của cửa sổ đã reset thua số của cửa sổ còn hiệu lực, và được ghi vào file chung', async ($, on) => {
   const files = new Map<string, string>()
   files.set(LIMITS, JSON.stringify({
     fiveHour: { percentUsed: 99, resetsAt: '2026-12-16T00:00:00Z', readAt: 1 },
@@ -247,4 +249,15 @@ test('Windows: không có HOME thì dùng USERPROFILE, python3 là lối tắt S
   expect(scanRun?.[0]).toBe('python')
   expect(scanRun).toContain('C:\\Users\\chi/.claude/projects')
   expect(scanRun).toContain('C:\\Users\\chi/.claude/token-meter/cache.json')
+})
+
+test('số đọc mới nhất thắng, kể cả khi % thấp hơn hoặc mốc reset dời sớm hơn', () => {
+  const now = Date.parse('2026-12-17T07:40:00Z')
+  // Ngày 17/12: file giữ 96% / reset 14:00 đọc lúc 07:30; số thật mới đọc lúc 07:39 là 91% / reset 08:00 ngày 18.
+  const old = { percentUsed: 96, resetsAt: '2026-12-18T14:00:00Z', readAt: Date.parse('2026-12-17T07:30:00Z') }
+  const fresh = { percentUsed: 91, resetsAt: '2026-12-18T08:00:00Z', readAt: Date.parse('2026-12-17T07:39:00Z') }
+  expect(mergeReading(old, fresh, now)?.percentUsed).toBe(91)
+  expect(mergeReading(fresh, old, now)?.percentUsed).toBe(91)
+  // Số phiên rảnh mang theo (dấu 0) không đè được số mới.
+  expect(mergeReading(fresh, { ...old, readAt: 0 }, now)?.percentUsed).toBe(91)
 })
