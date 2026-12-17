@@ -525,3 +525,70 @@ test('so bản: bản chính thức mới hơn beta cùng số, beta.15 mới h�
   expect(compareVersions('0.8.0', '0.8.0')).toBe(0)
 })
 
+
+test('Nén: cửa sổ nhận ghi yêu cầu; phiên gốc nén trước rồi mới chép sang đúng hồ sơ', async ($, on) => {
+  const requests: string[][] = []
+  const files = new Map<string, string>()
+  const order: string[] = []
+  const id = '11111111-1111-4111-8111-111111111111'
+  const target = '22222222-2222-4222-8222-222222222222'
+  ACCOUNTS = TWO_ACCOUNTS
+  // Phiên đang mở là phiên gốc của yêu cầu (vai tài khoản cũ).
+  let sessionId = id
+  on('session.id', () => ({ value: sessionId }))
+  on('session.info', () => ({ value: {
+    platform: 'macos', transcriptPath: `/home/test/.claude/projects/demo/${sessionId}.jsonl`, state: { status: 'idle' },
+  } }))
+  on('session.compact', () => {
+    order.push('compact')
+    return { messages: [{ role: 'user' as const, text: 'Tóm tắt', toolUses: [] }] }
+  })
+  // Cửa sổ khác đã gửi yêu cầu cho phiên này; phiên mở ra là nhận ngay.
+  const REQ = '/home/test/.claude/token-meter/requests.json'
+  files.set(REQ, JSON.stringify([{
+    id: 'r1', session: id, path: `/home/test/.claude/projects/demo/${id}.jsonl`, to: 'Claude-3', from: 'Claude',
+    fromLabel: 'chinh@example.com', state: 'pending', at: Date.parse('2026-12-16T03:00:00Z'),
+  }]))
+  setup(on, [], files, [], requests, () => ({ window: 1_000_000, tokens: 500_000 }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const state = () => (JSON.parse(files.get(REQ) ?? '[]') as { state: string }[])[0]?.state
+  for (let i = 0; i < 20000 && state() !== 'sent' && state() !== 'failed'; i++) await Promise.resolve()
+  expect(order).toEqual(['compact'])
+  expect(requests.at(-1)?.slice(-4)).toEqual([id, `/home/test/.claude/projects/demo/${id}.jsonl`, 'to', 'Claude-3'])
+  const saved = JSON.parse(files.get(REQ) ?? '[]') as { state: string }[]
+  expect(saved[0]?.state).toBe('sent')
+  void target
+})
+
+test('Nén: bấm ở cửa sổ nhận thì ghi yêu cầu nhờ tài khoản gốc nén rồi chép về đây', async ($, on) => {
+  const files = new Map<string, string>()
+  const toasts: string[] = []
+  const id = '11111111-1111-4111-8111-111111111111'
+  const target = '22222222-2222-4222-8222-222222222222'
+  ACCOUNTS = TWO_ACCOUNTS
+  on('session.id', () => ({ value: id }))
+  on('session.info', () => ({ value: {
+    platform: 'macos', transcriptPath: `/home/test/.claude/projects/demo/${id}.jsonl`, state: { status: 'idle' },
+  } }))
+  setup(on, [], files, toasts, [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (let i = 0; i < 50 && !(await ui.find({ type: 'Button', key: 'tab-sessions' })); i++) {
+    await ui.unmount()
+    await Promise.resolve()
+    ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  }
+  await ui.press({ key: 'tab-sessions' })
+  // Phiên của tài khoản khác có cả hai nút Sao chép / Nén.
+  expect(await ui.find({ type: 'Button', key: `open-${target}` })).toBeTruthy()
+  await ui.press({ key: `compact-${target}` })
+  const saved = JSON.parse(files.get('/home/test/.claude/token-meter/requests.json') ?? '[]') as {
+    session: string
+    to: string
+    from: string
+    state: string
+  }[]
+  expect(saved[0]).toMatchObject({ session: target, to: 'Claude', from: 'Claude-Second', state: 'pending' })
+  expect(toasts.some(t => t.includes('phu@example.com'))).toBe(true)
+  await ui.unmount()
+})

@@ -108,7 +108,16 @@ Trước khi chuyển phiên:
 
 Tab **Phiên các tài khoản** liệt kê mọi phiên của mọi tài khoản, mới nhất trước, có ô tìm theo tên phiên hoặc mã, ô lọc theo tài khoản và phân trang. Mỗi dòng ghi tên phiên, tài khoản đã dùng phiên đó (chấm màu theo tài khoản) và lần hoạt động cuối. Phiên đang mở ở cửa sổ này có tên màu cam.
 
-Bấm một dòng là mở phiên đó **trong cửa sổ đang dùng**, với tài khoản của cửa sổ này. Phiên đang chạy trong cửa sổ này vẫn chạy tiếp ở nền. Dòng ghi *có thể đang mở ở cửa sổ kia* là phiên vừa hoạt động ở tài khoản khác trong 5 phút gần đây: kiểm cửa sổ đó trước khi gửi tiếp.
+Mỗi dòng có nút:
+
+| Nút | Làm gì | Khi nào dùng |
+|---|---|---|
+| **Sao chép** | Mở phiên đó **trong cửa sổ đang dùng**, với tài khoản của cửa sổ này, giữ nguyên toàn bộ lịch sử | Phiên ngắn, hoặc phiên của chính tài khoản này |
+| **Nén** (chỉ có ở phiên của tài khoản khác) | Nhờ phiên gốc **nén ở tài khoản cũ** rồi chép sang cửa sổ này. Tài khoản cũ đọc ngữ cảnh từ cache nên rẻ; tài khoản này chỉ phải nạp bản tóm tắt | Phiên dài, muốn đỡ tốn hạn mức tài khoản này |
+
+Cách **Nén** chạy: cửa sổ này ghi yêu cầu vào `~/.claude/token-meter/requests.json`. Phiên gốc (đang mở ở cửa sổ tài khoản cũ) nhận trong vài giây; nếu không mở ở đâu, mod tự mở nó ở tài khoản cũ để nhận. Phiên gốc đợi lượt đang chạy xong, nén (bỏ qua nếu ngữ cảnh dưới 40K token), rồi gửi phiên sang cửa sổ này. Mất khoảng 1–2 phút; xong hoặc lỗi đều có thông báo. Tài khoản cũ đã hết hạn mức thì không nén được: dùng **Sao chép** rồi `/compact` ở đây (tốn hơn khoảng 5 lần).
+
+Phiên đang chạy trong cửa sổ này vẫn chạy tiếp ở nền khi mở phiên khác. Dòng ghi *có thể đang mở ở cửa sổ kia* là phiên vừa hoạt động ở tài khoản khác trong 5 phút gần đây: kiểm cửa sổ đó trước khi gửi tiếp.
 
 Mod chỉ **đọc** danh sách phiên của app (`claude-code-sessions` trong mỗi hồ sơ), không ghi hay sửa dữ liệu của app.
 
@@ -126,6 +135,7 @@ Mỗi cửa sổ chỉ hiện số của tài khoản đang dùng:
 |---|---|
 | `accounts.json` | Mã tài khoản → email, mỗi hồ sơ tự ghi email của mình |
 | `limits-<mã tài khoản>.json` | Số 5 giờ / tuần gần nhất của từng tài khoản |
+| `requests.json` | Yêu cầu Nén đang chờ / đang làm giữa các cửa sổ (tự xoá sau 20 phút) |
 | `owners.jsonl` | Phiên nào thuộc tài khoản nào từ lúc nào (giữ 5.000 dòng gần nhất) |
 | `cache.json` | Bản tổng hợp log, đọc tăng dần |
 

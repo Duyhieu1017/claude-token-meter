@@ -440,6 +440,183 @@ async function resumeDesktop($: EngineInterface, displayedId: string, selected?:
   }
 }
 
+// ---- Nén ở tài khoản gốc rồi chép sang ----------------------------------------------------------
+// Cửa sổ muốn nhận phiên ghi một yêu cầu vào requests.json; mod trong phiên gốc (tiến trình của tài
+// khoản cũ) kiểm file mỗi 3 giây, thấy yêu cầu cho chính nó thì đợi lượt xong, nén bằng tài khoản cũ
+// (đọc từ cache nên rẻ) rồi gửi phiên sang hồ sơ của cửa sổ đã yêu cầu.
+
+type CompactRequest = {
+  id: string
+  session: string
+  path: string
+  /** Hồ sơ nhận phiên (cửa sổ đã bấm Nén). */
+  to: string
+  /** Hồ sơ của tài khoản gốc, để mở phiên ở đó nếu nó chưa chạy. */
+  from: string
+  fromLabel: string
+  state: 'pending' | 'compacting' | 'sent' | 'failed'
+  note?: string
+  at: number
+  /** Đã nhờ mở phiên ở tài khoản gốc (khi không có phiên gốc nào nhận yêu cầu). */
+  opened?: boolean
+}
+
+const REQUEST_POLL_MS = 3_000
+/** Không có phiên gốc nào nhận sau chừng này thì mở phiên ở tài khoản gốc để nó nhận. */
+const REQUEST_OPEN_AFTER_MS = 10_000
+const REQUEST_EXPIRE_MS = 20 * 60_000
+let requestTimer: Timer | undefined
+/** Yêu cầu do cửa sổ này gửi, để báo lại khi xong / lỗi. */
+const myRequests = new Set<string>()
+let handlingRequest = false
+
+async function requestsPath($: EngineInterface) {
+  const dir = await claudeDir($)
+  return dir ? `${dir}/token-meter/requests.json` : null
+}
+
+async function loadRequests($: EngineInterface): Promise<CompactRequest[]> {
+  const path = await requestsPath($)
+  if (!path) return []
+  try {
+    const list = JSON.parse(await $.fs.read(path)) as CompactRequest[]
+    return Array.isArray(list) ? list : []
+  } catch {
+    return []
+  }
+}
+
+async function saveRequests($: EngineInterface, list: CompactRequest[]) {
+  const path = await requestsPath($)
+  if (!path) return
+  const now = await $.clock.now()
+  try {
+    await $.fs.write(path, JSON.stringify(list.filter(r => now - r.at < REQUEST_EXPIRE_MS)))
+  } catch {
+    // lần sau ghi lại
+  }
+}
+
+async function patchRequest($: EngineInterface, id: string, patch: Partial<CompactRequest>) {
+  const list = await loadRequests($)
+  await saveRequests($, list.map(r => (r.id === id ? { ...r, ...patch } : r)))
+}
+
+/** Tài khoản đang giữ phiên: ghi chép chủ phiên gần nhất, không có thì tài khoản khác đầu tiên đã mở phiên. */
+async function sourceAccount($: EngineInterface, row: HistoryItem) {
+  const here = accountsList.find(acc => acc.here)?.account
+  const dir = await claudeDir($)
+  let last: string | undefined
+  if (dir) {
+    try {
+      const lines = (await $.fs.read(`${dir}/token-meter/owners.jsonl`)).split('\n').filter(Boolean)
+      for (const line of lines) {
+        const rec = JSON.parse(line) as { s?: string; a?: string }
+        if (rec.s === row.id && rec.a) last = rec.a
+      }
+    } catch {
+      // chưa có ghi chép
+    }
+  }
+  const candidates = (row.accounts ?? []).filter(acc => acc !== here)
+  const pick = last && last !== here && candidates.includes(last) ? last : candidates[0]
+  return accountsList.find(acc => acc.account === pick)
+}
+
+/** Nút Nén: nhờ phiên gốc nén ở tài khoản cũ rồi chép sang cửa sổ này. */
+async function requestCompact($: EngineInterface, row: HistoryItem) {
+  const here = accountsList.find(acc => acc.here)
+  const source = await sourceAccount($, row)
+  if (!here?.profile || !source?.profile) {
+    $.ui.toast('Không xác định được tài khoản gốc của phiên này. Dùng Sao chép.')
+    return
+  }
+  const list = await loadRequests($)
+  if (list.some(r => r.session === row.id && (r.state === 'pending' || r.state === 'compacting'))) {
+    $.ui.toast('Phiên này đang được nén, đợi chút.')
+    return
+  }
+  const request: CompactRequest = {
+    id: `${row.id.slice(0, 8)}-${Math.round(await $.clock.now())}`,
+    session: row.id,
+    path: row.path,
+    to: here.profile,
+    from: source.profile,
+    fromLabel: sideName(source),
+    state: 'pending',
+    at: await $.clock.now(),
+  }
+  await saveRequests($, [...list, request])
+  myRequests.add(request.id)
+  $.ui.toast(`Đã nhờ ${sideName(source)} nén phiên này rồi chép sang. Mất khoảng 1–2 phút.`, { timeoutMs: 10_000 })
+}
+
+/** Chạy mỗi 3 giây ở mọi phiên: làm yêu cầu gửi tới chính phiên này, và báo kết quả yêu cầu mình đã gửi. */
+async function pollRequests($: EngineInterface) {
+  const list = await loadRequests($)
+  if (list.length === 0 && myRequests.size === 0) return
+  const now = await $.clock.now()
+  // Vai người yêu cầu: báo kết quả; quá lâu chưa ai nhận thì mở phiên ở tài khoản gốc để nó nhận.
+  for (const r of list) {
+    if (!myRequests.has(r.id)) continue
+    if (r.state === 'sent') {
+      myRequests.delete(r.id)
+      $.ui.toast(`${r.fromLabel} đã nén xong và chép phiên sang cửa sổ này.`, { timeoutMs: 10_000 })
+    } else if (r.state === 'failed') {
+      myRequests.delete(r.id)
+      $.ui.toast(`Không nén được ở ${r.fromLabel}: ${r.note ?? 'lỗi không rõ'}. Có thể dùng Sao chép rồi nén ở đây.`, {
+        timeoutMs: 15_000,
+      })
+    } else if (r.state === 'pending' && !r.opened && now - r.at > REQUEST_OPEN_AFTER_MS) {
+      await patchRequest($, r.id, { opened: true })
+      try {
+        await runSwift($, [r.session, r.path, 'to', r.from])
+      } catch {
+        await patchRequest($, r.id, { state: 'failed', note: 'không mở được phiên ở tài khoản gốc' })
+      }
+    }
+  }
+  // Vai phiên gốc: yêu cầu cho chính phiên này. Đánh dấu đang xử lý trước mọi bước chờ, để hai lượt
+  // kiểm chồng nhau không cùng nhận một yêu cầu (nén hai lần).
+  if (handlingRequest) return
+  handlingRequest = true
+  let mine: CompactRequest | undefined
+  try {
+    const local = await desktopSession($).catch(() => null)
+    if (!local) return
+    mine = list.find(r => r.session === local.id && r.state === 'pending')
+    if (!mine) return
+    await patchRequest($, mine.id, { state: 'compacting' })
+    // Đợi lượt đang chạy xong (tối đa 10 phút).
+    for (let i = 0; i < 200; i++) {
+      const info = await $.session.info()
+      if (info.state?.status === 'idle') break
+      await $.clock.sleep(REQUEST_POLL_MS)
+    }
+    const tokens = (await $.session.usage()).context.tokens ?? 0
+    if (tokens >= COMPACT_MIN_TOKENS) {
+      $.ui.toast(`Đang nén phiên này (${fmt(tokens)} token) để chép sang tài khoản khác…`, { timeoutMs: 60_000 })
+      const result = await $.session.compact({
+        instructions:
+          'Phiên này sẽ được mở tiếp ở một tài khoản Claude khác. Giữ đủ để làm tiếp không đứt mạch: ' +
+          'mục tiêu, các quyết định đã chốt, file và nhánh đang sửa, việc đang dở, bước tiếp theo, ' +
+          'và những điều người dùng đã dặn.',
+      })
+      if (result.skip) {
+        await patchRequest($, mine.id, { state: 'failed', note: result.skip })
+        return
+      }
+    }
+    const out = await runSwift($, [local.id, local.path, 'to', mine.to])
+    if (out === 'SENT' || out === 'LAUNCHED_SENT') await patchRequest($, mine.id, { state: 'sent' })
+    else await patchRequest($, mine.id, { state: 'failed', note: SWIFT_MESSAGES[out] ?? out })
+  } catch {
+    if (mine) await patchRequest($, mine.id, { state: 'failed', note: 'nén bị lỗi (có thể tài khoản gốc đã hết hạn mức)' })
+  } finally {
+    handlingRequest = false
+  }
+}
+
 const total = (u: Usage) => u.in + u.out + u.cr + u.cw
 
 const fmt = (n: number) => {
@@ -1009,6 +1186,10 @@ export const register: Register = (on, options) => {
       void scanQuiet($)
       void refreshSessions($)
     })
+    requestTimer?.cancel?.()
+    requestTimer = $.clock.every(REQUEST_POLL_MS, () => void pollRequests($).catch(() => undefined))
+    // Phiên vừa được mở để làm yêu cầu Nén (mở ở tài khoản gốc) thì nhận ngay, không chờ nhịp đầu.
+    void pollRequests($).catch(() => undefined)
 
     return started
   })
@@ -1171,9 +1352,11 @@ export const register: Register = (on, options) => {
       }
       const maybeOpenElsewhere = row.profile !== 'here' && now - row.last < OPEN_ELSEWHERE_MS
       const elsewhereText = owners.length > 2 ? '· có thể đang mở ở cửa sổ khác' : '· có thể đang mở ở cửa sổ kia'
+      // Phiên có tài khoản khác giữ: thêm nút Nén (nhờ phiên gốc nén ở tài khoản cũ rồi chép sang).
+      const canCompact = (row.accounts ?? []).some(id => id !== accountsList.find(acc => acc.here)?.account)
       return (
-        <Button key={`${keyPrefix}-${row.id}`} plain onPress={() => local && resumeDesktop($, local.id, row)}>
-          <Box flexDirection="column" gap="xs" paddingX="sm" paddingY="xs">
+        <Box key={`row-${keyPrefix}-${row.id}`} flexDirection="row" alignItems="center" gap="sm" paddingX="sm" paddingY="xs">
+          <Box flexDirection="column" gap="xs" flexGrow={1} flexShrink={1}>
             <Text weight="medium" wrap="truncate-end">
               {title}
             </Text>
@@ -1191,7 +1374,18 @@ export const register: Register = (on, options) => {
               )}
             </Box>
           </Box>
-        </Button>
+          <Box flexDirection="row" gap="xs" flexShrink={0}>
+            <Button
+              key={`${keyPrefix}-${row.id}`}
+              label="Sao chép"
+              variant="secondary"
+              onPress={() => local && resumeDesktop($, local.id, row)}
+            />
+            {canCompact && (
+              <Button key={`compact-${row.id}`} label="Nén" variant="secondary" onPress={() => requestCompact($, row)} />
+            )}
+          </Box>
+        </Box>
       )
     }
 
