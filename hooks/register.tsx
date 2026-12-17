@@ -1299,26 +1299,13 @@ export const register: Register = (on, options) => {
                 <Button
                   key="switch-account"
                   label={switchOpen ? 'Tài khoản ▴' : 'Tài khoản ▾'}
-                  variant={hereHot && best ? 'primary' : 'secondary'}
+                  variant="secondary"
                   onPress={() => {
                     switchOpen = !switchOpen
                     bump($)
                   }}
                 />
               </Box>
-              {/* Gợi ý chủ động: tài khoản này sắp hết mà có tài khoản còn dư thì đưa nút chuyển ra ngay. */}
-              {hereHot && best && !switchOpen && (
-                <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
-                  <Box flexShrink={1}><Text size="caption" color="warning">
-                    Sắp hết hạn mức. {sideName(best)} còn {100 - worst(best)!}%.
-                  </Text></Box>
-                  {busy ? (
-                    <Text size="caption" dimColor>Chuyển được khi lượt xong</Text>
-                  ) : (
-                    <Button key={`suggest-${best.account}`} label="Chuyển phiên" variant="primary" onPress={() => moveTo(best)} />
-                  )}
-                </Box>
-              )}
               {switchOpen && (
                 <Box flexDirection="column" gap="sm" padding="sm" borderStyle="round" borderDimColor>
                   {others.length === 0 && (

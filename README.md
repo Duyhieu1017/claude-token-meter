@@ -96,7 +96,7 @@ Bấm **Tài khoản ▾**. Danh sách có mọi tài khoản khác trên máy, 
 | **Chuyển phiên** | Mở tiếp phiên đang làm ở cửa sổ của tài khoản đó, đọc tiếp đúng lịch sử |
 | **Đóng app** | Thoát app Claude của tài khoản đó như Cmd+Q (app vẫn hỏi xác nhận nếu cần). Không đóng được app đang dùng |
 
-Khi tài khoản đang dùng chạm 90% hạn mức 5 giờ hoặc tuần, panel tự hiện dòng gợi ý tài khoản còn dư nhất kèm nút **Chuyển phiên**, không cần mở danh sách.
+Mọi cửa sổ dùng chung một kiểu đầu panel: email, % 5 giờ / tuần (đỏ / vàng khi sắp hết) và nút **Tài khoản ▾**. Khi tài khoản đang dùng sắp hết, mở **Tài khoản ▾** để xem tài khoản còn dư nhất (được đánh dấu nên dùng).
 
 Trước khi chuyển phiên:
 

@@ -485,7 +485,7 @@ test('ba tài khoản: danh sách xổ xuống có đủ hai tài khoản khác,
   ACCOUNTS = TWO_ACCOUNTS
 })
 
-test('tài khoản này sắp hết: gợi ý tài khoản còn dư nhiều nhất, xếp nó đầu danh sách', async ($, on) => {
+test('tài khoản này sắp hết: không chèn dòng gợi ý, danh sách Tài khoản đánh dấu tài khoản nên dùng', async ($, on) => {
   const requests: string[][] = []
   const id = '11111111-1111-4111-8111-111111111111'
   const [A, B] = TWO_ACCOUNTS
@@ -502,17 +502,15 @@ test('tài khoản này sắp hết: gợi ý tài khoản còn dư nhiều nh�
   setup(on, [], new Map(), [], requests)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  for (let i = 0; i < 50 && !(await ui.find({ type: 'Button', key: `suggest-${C}` })); i++) {
+  for (let i = 0; i < 50 && !(await ui.find({ type: 'Button', key: 'switch-account' })); i++) {
     await ui.unmount()
     await Promise.resolve()
     ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   }
-  // Gợi ý thẳng tài khoản ba@ (còn 70%), không gợi ý phu@ (tuần 98%).
-  expect(await ui.find({ type: 'Text', text: /ba@example\.com còn 70%/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Button', key: `suggest-${B!.account}` })).toBeFalsy()
-  await ui.press({ key: `suggest-${C}` })
-  expect(requests[0]?.slice(-2)).toEqual(['to', 'Claude-3'])
-  // Trong danh sách: ba@ được đánh dấu nên dùng.
+  // Giao diện giống mọi cửa sổ: không chèn dòng "Sắp hết hạn mức" + nút Chuyển phiên.
+  expect(await ui.find({ type: 'Button', key: `suggest-${C}` })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /Sắp hết hạn mức/ })).toBeFalsy()
+  // Trong danh sách: ba@ (còn dư nhiều nhất) được đánh dấu nên dùng.
   await ui.press({ key: 'switch-account' })
   expect(await ui.find({ type: 'Text', text: /nên dùng/ })).toBeTruthy()
   await ui.unmount()
