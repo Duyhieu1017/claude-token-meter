@@ -88,12 +88,13 @@ Không cần mở sẵn các hồ sơ: khi chuyển tới một hồ sơ chưa c
 
 ### Chuyển tài khoản
 
-Bấm **Tài khoản ▾**. Danh sách có mọi tài khoản khác trên máy, xếp tài khoản còn dư nhiều nhất lên đầu và đánh dấu *nên dùng*. Số % 5 giờ và tuần chuyển vàng từ 70%, đỏ từ 90%. Mỗi tài khoản có hai nút:
+Bấm **Tài khoản ▾**. Danh sách có mọi tài khoản khác trên máy, xếp tài khoản còn dư nhiều nhất lên đầu và đánh dấu *nên dùng*. Số % 5 giờ và tuần chuyển vàng từ 70%, đỏ từ 90%. Mỗi tài khoản có ba nút:
 
 | Nút | Làm gì |
 |---|---|
 | **Đổi tài khoản** | Đưa cửa sổ của tài khoản đó lên trước (mở app nếu chưa chạy). Không mở phiên nào |
 | **Chuyển phiên** | Mở tiếp phiên đang làm ở cửa sổ của tài khoản đó, đọc tiếp đúng lịch sử |
+| **Đóng app** | Thoát app Claude của tài khoản đó như Cmd+Q (app vẫn hỏi xác nhận nếu cần). Không đóng được app đang dùng |
 
 Khi tài khoản đang dùng chạm 90% hạn mức 5 giờ hoặc tuần, panel tự hiện dòng gợi ý tài khoản còn dư nhất kèm nút **Chuyển phiên**, không cần mở danh sách.
 

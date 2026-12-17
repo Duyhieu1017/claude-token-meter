@@ -177,6 +177,21 @@ func focus(profile: String) -> String {
     return launched ? "LAUNCHED" : "FOCUSED"
 }
 
+// Đóng app của một hồ sơ như Cmd+Q (app vẫn được hỏi lưu / xác nhận nếu cần). Không đóng cửa sổ đang gọi.
+func quit(profile: String) -> String {
+    guard isProfileName(profile) else { return "PROFILE" }
+    let apps = runningApps()
+    guard let owners = try? profileOwners(apps), let pid = owners[profile],
+          let target = apps.first(where: { $0.processIdentifier == pid }) else { return "NOT_RUNNING" }
+    if let source = originatingApp(apps), source.processIdentifier == pid { return "SELF" }
+    guard target.terminate() else { return "QUIT_REFUSED" }
+    for _ in 0..<40 {
+        if target.isTerminated { return "QUIT" }
+        Thread.sleep(forTimeInterval: 0.25)
+    }
+    return "QUIT_PENDING"
+}
+
 // Thêm tài khoản: dùng lại hồ sơ Claude-<n> đã thêm mà chưa dùng tab Code (chưa đăng nhập xong), không thì
 // tạo hồ sơ mới. Mở / đưa cửa sổ đăng nhập lên trước.
 func addProfile() -> String {
@@ -228,6 +243,8 @@ let args = Array(CommandLine.arguments.dropFirst())
 switch args.count {
 case 1 where args[0] == "add":
     print(addProfile())
+case 2 where args[0] == "quit":
+    print(quit(profile: args[1]))
 case 2 where args[0] == "focus":
     print(focus(profile: args[1]))
 case 3 where args[2] == "here":

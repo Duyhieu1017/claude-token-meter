@@ -410,6 +410,10 @@ test('danh sách phiên ghi tên tài khoản; nút Chuyển tài khoản xổ d
   await ui.press({ key: 'switch-account' })
   await ui.press({ key: `switch-only-${B}` })
   expect(requests[1]?.slice(-2)).toEqual(['focus', 'Claude-Second'])
+  // Đóng app của tài khoản đó.
+  await ui.press({ key: 'switch-account' })
+  await ui.press({ key: `quit-${B}` })
+  expect(requests[2]?.slice(-2)).toEqual(['quit', 'Claude-Second'])
   await ui.unmount()
 })
 

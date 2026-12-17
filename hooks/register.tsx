@@ -369,6 +369,23 @@ async function focusProfile($: EngineInterface, profile: string) {
   }
 }
 
+/** Đóng app Claude của hồ sơ đó (như Cmd+Q); không đóng cửa sổ đang dùng. */
+async function quitProfile($: EngineInterface, profile: string, name: string) {
+  try {
+    const out = await runSwift($, ['quit', profile])
+    const messages: Record<string, string> = {
+      QUIT: `Đã đóng app của ${name}.`,
+      QUIT_PENDING: `Đã yêu cầu đóng app của ${name}. Nếu app hỏi xác nhận, trả lời trong cửa sổ đó.`,
+      QUIT_REFUSED: `App của ${name} không chịu đóng. Đóng tay bằng Cmd+Q trong cửa sổ đó.`,
+      NOT_RUNNING: `App của ${name} đang không mở.`,
+      SELF: 'Đây là app đang dùng, không tự đóng được từ đây.',
+    }
+    $.ui.toast(messages[out] ?? 'Không đóng được app của tài khoản đó.')
+  } catch {
+    $.ui.toast('Không chạy được Swift. Kiểm tra Xcode Command Line Tools trên Mac.')
+  }
+}
+
 /** Thêm tài khoản: tạo hồ sơ Claude-<n> mới và mở app để đăng nhập tài khoản mới. */
 async function addAccount($: EngineInterface) {
   $.ui.toast('Đang tạo hồ sơ mới…', { timeoutMs: 8_000 })
@@ -1345,6 +1362,16 @@ export const register: Register = (on, options) => {
                               onPress={() => moveTo(acc)}
                             />
                           )}
+                          <Button
+                            key={`quit-${acc.account}`}
+                            label="Đóng app"
+                            variant="secondary"
+                            onPress={() => {
+                              switchOpen = false
+                              bump($)
+                              if (acc.profile) void quitProfile($, acc.profile, sideName(acc))
+                            }}
+                          />
                         </Box>
                       </Box>
                     )
