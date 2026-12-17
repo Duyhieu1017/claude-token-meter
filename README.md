@@ -113,9 +113,9 @@ Mỗi dòng có nút:
 | Nút | Làm gì | Khi nào dùng |
 |---|---|---|
 | **Sao chép** | Mở phiên đó **trong cửa sổ đang dùng**, với tài khoản của cửa sổ này, giữ nguyên toàn bộ lịch sử | Phiên ngắn, hoặc phiên của chính tài khoản này |
-| **Nén** (chỉ có ở phiên của tài khoản khác) | Nhờ phiên gốc **nén ở tài khoản cũ** rồi chép sang cửa sổ này. Tài khoản cũ đọc ngữ cảnh từ cache nên rẻ; tài khoản này chỉ phải nạp bản tóm tắt | Phiên dài, muốn đỡ tốn hạn mức tài khoản này |
+| **Nén** (chỉ có ở phiên của tài khoản khác, vừa hoạt động trong 5 phút gần đây) | Nhờ phiên gốc **nén ở tài khoản cũ** rồi chép sang cửa sổ này. Tài khoản cũ đọc ngữ cảnh từ cache nên rẻ; tài khoản này chỉ phải nạp bản tóm tắt | Phiên dài, đang chạy ở cửa sổ tài khoản kia, muốn đỡ tốn hạn mức tài khoản này |
 
-Cách **Nén** chạy: cửa sổ này ghi yêu cầu vào `~/.claude/token-meter/requests.json`. Phiên gốc (đang mở ở cửa sổ tài khoản cũ) nhận trong vài giây; nếu không mở ở đâu, mod tự mở nó ở tài khoản cũ để nhận. Phiên gốc đợi lượt đang chạy xong, nén (bỏ qua nếu ngữ cảnh dưới 40K token), rồi gửi phiên sang cửa sổ này. Mất khoảng 1–2 phút; xong hoặc lỗi đều có thông báo. Tài khoản cũ đã hết hạn mức thì không nén được: dùng **Sao chép** rồi `/compact` ở đây (tốn hơn khoảng 5 lần).
+Cách **Nén** chạy: cửa sổ này ghi yêu cầu vào `~/.claude/token-meter/requests.json`. Phiên gốc phải **đang chạy** ở cửa sổ tài khoản cũ thì mới nhận được (trong vài giây). Nó đợi lượt đang chạy xong, nén (bỏ qua nếu ngữ cảnh dưới 40K token), rồi gửi phiên sang cửa sổ này. Mất khoảng 1–2 phút; xong hoặc lỗi đều có thông báo. Sau khoảng 12 giây không có phiên gốc nào nhận, panel báo phiên gốc không chạy: dùng **Sao chép** rồi `/compact` ở đây, hoặc sang cửa sổ tài khoản cũ gõ `/compact` vào phiên đó rồi mới Sao chép. Mod không tự mở phiên ở tài khoản cũ, vì app chỉ hiện phiên chứ chưa chạy nó cho tới khi có người gõ. Tài khoản cũ đã hết hạn mức thì không nén được ở đó: dùng **Sao chép** rồi `/compact` ở đây (tốn hơn khoảng 5 lần).
 
 Phiên đang chạy trong cửa sổ này vẫn chạy tiếp ở nền khi mở phiên khác. Dòng ghi *có thể đang mở ở cửa sổ kia* là phiên vừa hoạt động ở tài khoản khác trong 5 phút gần đây: kiểm cửa sổ đó trước khi gửi tiếp.
 

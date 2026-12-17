@@ -77,7 +77,7 @@ function setup(
   on('process.run', (_, e) => {
     if (e.argv.some(arg => arg.endsWith('/history.py'))) {
       const id = '22222222-2222-4222-8222-222222222222'
-      const row = { id, title: 'Thử mở từ A', profile: 'there', path: `/home/test/.claude/projects/demo/${id}.jsonl`, last: 123 }
+      const row = { id, title: 'Thử mở từ A', profile: 'there', path: `/home/test/.claude/projects/demo/${id}.jsonl`, last: HISTORY_LAST }
       const stdout = JSON.stringify({
         rows: [{ ...row, accounts: [ACCOUNTS[1]?.account] }],
         here: ACCOUNTS[0],
@@ -125,6 +125,8 @@ function setup(
   })
 }
 
+/** Lần hoạt động cuối của phiên giả trong tab Phiên các tài khoản. */
+let HISTORY_LAST = 123
 let ACCOUNTS: { account: string; label: string; profile: string; here: boolean; plan?: { t: number; fh?: number; sd?: number } }[] = []
 const TWO_ACCOUNTS = [
   { account: 'aaaa1111-0000-4000-8000-000000000000', label: 'chinh@example.com', profile: 'Claude', here: true },
@@ -561,6 +563,7 @@ test('Nén: cửa sổ nhận ghi yêu cầu; phiên gốc nén trước rồi m
 })
 
 test('Nén: bấm ở cửa sổ nhận thì ghi yêu cầu nhờ tài khoản gốc nén rồi chép về đây', async ($, on) => {
+  HISTORY_LAST = Date.parse('2026-12-16T02:58:00Z')
   const files = new Map<string, string>()
   const toasts: string[] = []
   const id = '11111111-1111-4111-8111-111111111111'
@@ -590,5 +593,29 @@ test('Nén: bấm ở cửa sổ nhận thì ghi yêu cầu nhờ tài khoản g
   }[]
   expect(saved[0]).toMatchObject({ session: target, to: 'Claude', from: 'Claude-Second', state: 'pending' })
   expect(toasts.some(t => t.includes('phu@example.com'))).toBe(true)
+  await ui.unmount()
+  HISTORY_LAST = 123
+})
+
+test('Nén: phiên lâu không hoạt động thì chỉ có Sao chép, không có Nén', async ($, on) => {
+  const files = new Map<string, string>()
+  const id = '11111111-1111-4111-8111-111111111111'
+  const target = '22222222-2222-4222-8222-222222222222'
+  ACCOUNTS = TWO_ACCOUNTS
+  on('session.id', () => ({ value: id }))
+  on('session.info', () => ({ value: {
+    platform: 'macos', transcriptPath: `/home/test/.claude/projects/demo/${id}.jsonl`, state: { status: 'idle' },
+  } }))
+  setup(on, [], files, [], [])
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (let i = 0; i < 50 && !(await ui.find({ type: 'Button', key: 'tab-sessions' })); i++) {
+    await ui.unmount()
+    await Promise.resolve()
+    ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  }
+  await ui.press({ key: 'tab-sessions' })
+  expect(await ui.find({ type: 'Button', key: `open-${target}` })).toBeTruthy()
+  expect(await ui.find({ type: 'Button', key: `compact-${target}` })).toBeFalsy()
   await ui.unmount()
 })

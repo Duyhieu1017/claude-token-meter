@@ -457,13 +457,13 @@ type CompactRequest = {
   state: 'pending' | 'compacting' | 'sent' | 'failed'
   note?: string
   at: number
-  /** Đã nhờ mở phiên ở tài khoản gốc (khi không có phiên gốc nào nhận yêu cầu). */
-  opened?: boolean
 }
 
 const REQUEST_POLL_MS = 3_000
-/** Không có phiên gốc nào nhận sau chừng này thì mở phiên ở tài khoản gốc để nó nhận. */
-const REQUEST_OPEN_AFTER_MS = 10_000
+/** Không có phiên gốc nào nhận sau chừng này thì coi như phiên gốc không chạy. Không tự mở phiên ở
+ * tài khoản gốc: app chỉ hiện phiên chứ chưa chạy nó (chưa có ai gõ), nên mod trong đó không nhận được,
+ * mà cửa sổ tài khoản gốc lại bị kéo lên trước. */
+const REQUEST_PICKUP_MS = 12_000
 const REQUEST_EXPIRE_MS = 20 * 60_000
 let requestTimer: Timer | undefined
 /** Yêu cầu do cửa sổ này gửi, để báo lại khi xong / lỗi. */
@@ -556,7 +556,7 @@ async function pollRequests($: EngineInterface) {
   const list = await loadRequests($)
   if (list.length === 0 && myRequests.size === 0) return
   const now = await $.clock.now()
-  // Vai người yêu cầu: báo kết quả; quá lâu chưa ai nhận thì mở phiên ở tài khoản gốc để nó nhận.
+  // Vai người yêu cầu: báo kết quả; quá lâu chưa ai nhận thì báo phiên gốc không chạy.
   for (const r of list) {
     if (!myRequests.has(r.id)) continue
     if (r.state === 'sent') {
@@ -567,13 +567,14 @@ async function pollRequests($: EngineInterface) {
       $.ui.toast(`Không nén được ở ${r.fromLabel}: ${r.note ?? 'lỗi không rõ'}. Có thể dùng Sao chép rồi nén ở đây.`, {
         timeoutMs: 15_000,
       })
-    } else if (r.state === 'pending' && !r.opened && now - r.at > REQUEST_OPEN_AFTER_MS) {
-      await patchRequest($, r.id, { opened: true })
-      try {
-        await runSwift($, [r.session, r.path, 'to', r.from])
-      } catch {
-        await patchRequest($, r.id, { state: 'failed', note: 'không mở được phiên ở tài khoản gốc' })
-      }
+    } else if (r.state === 'pending' && now - r.at > REQUEST_PICKUP_MS) {
+      myRequests.delete(r.id)
+      await patchRequest($, r.id, { state: 'failed', note: 'phiên gốc không chạy' })
+      $.ui.toast(
+        `Phiên này không đang chạy ở cửa sổ ${r.fromLabel}, nên không nén ở đó được. ` +
+          `Bấm Sao chép rồi /compact ở đây, hoặc sang cửa sổ ${r.fromLabel} gõ /compact vào phiên đó rồi mới Sao chép.`,
+        { timeoutMs: 20_000 },
+      )
     }
   }
   // Vai phiên gốc: yêu cầu cho chính phiên này. Đánh dấu đang xử lý trước mọi bước chờ, để hai lượt
@@ -1353,7 +1354,10 @@ export const register: Register = (on, options) => {
       const maybeOpenElsewhere = row.profile !== 'here' && now - row.last < OPEN_ELSEWHERE_MS
       const elsewhereText = owners.length > 2 ? '· có thể đang mở ở cửa sổ khác' : '· có thể đang mở ở cửa sổ kia'
       // Phiên có tài khoản khác giữ: thêm nút Nén (nhờ phiên gốc nén ở tài khoản cũ rồi chép sang).
-      const canCompact = (row.accounts ?? []).some(id => id !== accountsList.find(acc => acc.here)?.account)
+      // Chỉ phiên vừa hoạt động ở tài khoản khác (nhiều khả năng còn đang chạy ở cửa sổ đó) mới nhờ nén được.
+      const canCompact =
+        now - row.last < OPEN_ELSEWHERE_MS &&
+        (row.accounts ?? []).some(id => id !== accountsList.find(acc => acc.here)?.account)
       return (
         <Box key={`row-${keyPrefix}-${row.id}`} flexDirection="row" alignItems="center" gap="sm" paddingX="sm" paddingY="xs">
           <Box flexDirection="column" gap="xs" flexGrow={1} flexShrink={1}>
