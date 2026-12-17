@@ -157,12 +157,61 @@ def total(b):
     return b["in"] + b["out"] + b["cr"] + b["cw"]
 
 
+def load_owners(path):
+    """Ghi chép "phiên X thuộc tài khoản Y từ lúc t" mà mod ghi mỗi khi người dùng gửi câu lệnh."""
+    owners = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                    owners.setdefault(str(rec["s"]), []).append((int(rec["t"]), str(rec["a"])))
+                except (ValueError, KeyError, TypeError):
+                    continue
+    except OSError:
+        return {}
+    for marks in owners.values():
+        marks.sort()
+    return owners
+
+
+def owner_at(marks, ts):
+    """Tài khoản giữ phiên tại thời điểm ts: ghi chép gần nhất không muộn hơn ts."""
+    if not marks:
+        return None
+    owner = None
+    for t, account in marks:
+        if t > ts:
+            break
+        owner = account
+    return owner
+
+
+def account_sessions(projects_dir, account):
+    """Mã phiên thuộc tài khoản `account` (danh sách phiên của app), hoặc None nếu không xác định được."""
+    import importlib.util
+    from pathlib import Path
+
+    try:
+        spec = importlib.util.spec_from_file_location("tm_history", os.path.join(os.path.dirname(__file__), "history.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        base = Path.home() / "Library/Application Support"
+        result = module.history_by_account(base, Path(projects_dir), "", account)
+    except Exception:
+        return None
+    if not result:
+        return None
+    return {row["id"] for row in result["rows"] if row["profile"] in ("here", "both")}
+
+
 def main():
     projects_dir, cache_path = sys.argv[1], sys.argv[2]
     days = int(sys.argv[3]) if len(sys.argv) > 3 else 7
     now_ms = int(time.time() * 1000)
     h5_arg = int(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4] != "0" else 0
     wk_arg = int(sys.argv[5]) if len(sys.argv) > 5 and sys.argv[5] != "0" else 0
+    account = sys.argv[6] if len(sys.argv) > 6 else ""
     cutoff_ms = now_ms - days * 86400 * 1000
     started = time.time()
 
@@ -205,8 +254,20 @@ def main():
     today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     today_from = int(today.timestamp() * 1000)
 
+    # Hai tài khoản trên một máy: chỉ tính các phiên nằm trong danh sách phiên của tài khoản đang xem
+    # (log phiên không ghi tài khoản của từng câu trả lời). Phiên mở ở cả hai tài khoản tính cho cả hai.
+    allowed = account_sessions(projects_dir, account) if account else None
+    owners = load_owners(os.path.join(os.path.dirname(cache_path), "owners.jsonl")) if account else {}
+
     models, tasks, efforts, combos = {}, {}, {}, {}
     for ev in cache["events"]:
+        if allowed is not None and ev[1] not in allowed:
+            continue
+        # Phiên dùng chung hai tài khoản: câu trả lời thuộc tài khoản đã gửi câu lệnh gần nhất trước nó.
+        # Chưa có ghi chép (phần cũ) thì tính cho cả hai như trước.
+        owner = owner_at(owners.get(ev[1]), ev[0])
+        if owner and owner != account:
+            continue
         m = models.setdefault(ev[2], {"model": ev[2], "h5": empty(), "today": empty(), "d7": empty(), "wk": empty()})
         add(m["d7"], ev)
         t = tasks.setdefault(ev[1], {

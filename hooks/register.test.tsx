@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
-import { mergeReading } from './register'
+import { compareVersions, mergeReading } from './register'
 
 const PANE = {
   plugin: 'token-meter',
@@ -60,27 +60,47 @@ function setup(
   usage: { kind: string; percentUsed: number; resetsAt?: string }[],
   files: Map<string, string>,
   toasts: string[],
+  requests: string[][] = [],
+  context: () => { window: number; tokens?: number } = () => ({ window: 200000 }),
+  env: Record<string, string> = {},
 ) {
   const store = new Map<string, { value: unknown; version: number }>()
   on('command.register', () => ({ value: { command: 'token-meter' } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: usage } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: context(), rateLimits: usage } }))
   on('clock.now', () => ({ value: Date.parse('2026-12-16T03:00:00Z') }))
   on('clock.every', () => ({ value: undefined }))
   on('clock.sleep', () => ({ value: undefined }))
   on('ui.status', () => ({ value: undefined }))
-  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/test' : undefined }))
-  on('process.run', (_, e) => ({
-    value: {
-      exitCode: 0,
-      // Lần dò python (`-c`) trả "3"; lần chạy scan.py trả bảng tổng hợp.
-      stdout: e.argv.includes('-c') ? '3\n' : JSON.stringify(SUMMARY),
-      stderr: '',
-      isStdoutTruncated: false,
-      isStderrTruncated: false,
-    },
-  }))
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/test' : env[e.name] }))
+  on('process.run', (_, e) => {
+    if (e.argv.some(arg => arg.endsWith('/history.py'))) {
+      const id = '22222222-2222-4222-8222-222222222222'
+      const row = { id, title: 'Thử mở từ A', profile: 'there', path: `/home/test/.claude/projects/demo/${id}.jsonl`, last: 123 }
+      const stdout = JSON.stringify({
+        rows: [{ ...row, accounts: [ACCOUNTS[1]?.account] }],
+        here: ACCOUNTS[0],
+        there: ACCOUNTS[1],
+        accounts: ACCOUNTS,
+      })
+      return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (e.argv[0] === '/usr/bin/swift') {
+      requests.push([...e.argv])
+      return { value: { exitCode: 0, stdout: 'SENT', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    return {
+      value: {
+        exitCode: 0,
+        // Lần dò python (`-c`) trả "3"; lần chạy scan.py trả bảng tổng hợp.
+        stdout: e.argv.includes('-c') ? '3\n' : JSON.stringify(SUMMARY),
+        stderr: '',
+        isStdoutTruncated: false,
+        isStderrTruncated: false,
+      },
+    }
+  })
   on('fs.read', (_, e) => {
     const text = files.get(e.path)
     if (text === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
@@ -105,7 +125,23 @@ function setup(
   })
 }
 
+let ACCOUNTS: { account: string; label: string; profile: string; here: boolean; plan?: { t: number; fh?: number; sd?: number } }[] = []
+const TWO_ACCOUNTS = [
+  { account: 'aaaa1111-0000-4000-8000-000000000000', label: 'chinh@example.com', profile: 'Claude', here: true },
+  { account: 'bbbb2222-0000-4000-8000-000000000000', label: 'phu@example.com', profile: 'Claude-Second', here: false },
+]
+ACCOUNTS = TWO_ACCOUNTS
+
 const LIMITS = '/home/test/.claude/token-meter/limits.json'
+
+test('ẩn nút cho phiên từ xa', async ($, on) => {
+  setup(on, [], new Map(), [])
+  on('session.info', () => ({ value: { platform: 'macos', isWorkspaceRemote: true, transcriptPath: '/tmp/test.jsonl' } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', key: 'resume-other-desktop' })).toBeFalsy()
+  await ui.unmount()
+})
 
 test('phiên rảnh mở lại không lấy số cũ đè số mới của phiên khác', async ($, on) => {
   const files = new Map<string, string>()
@@ -261,3 +297,229 @@ test('số đọc mới nhất thắng, kể cả khi % thấp hơn hoặc mốc
   // Số phiên rảnh mang theo (dấu 0) không đè được số mới.
   expect(mergeReading(fresh, { ...old, readAt: 0 }, now)?.percentUsed).toBe(91)
 })
+
+
+test('Lịch sử A/B mở đúng ID đã chọn trong cửa sổ hiện tại', async ($, on) => {
+  const requests: string[][] = []
+  const id = '11111111-1111-4111-8111-111111111111'
+  const target = '22222222-2222-4222-8222-222222222222'
+  on('session.id', () => ({ value: id }))
+  on('session.info', () => ({ value: {
+    platform: 'macos', transcriptPath: `/home/test/.claude/projects/demo/${id}.jsonl`, state: { status: 'idle' },
+  } }))
+  setup(on, [], new Map(), [], requests)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (let i = 0; i < 50 && !(await ui.find({ type: 'Button', key: 'tab-sessions' })); i++) {
+    await ui.unmount()
+    await Promise.resolve()
+    ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  }
+  await ui.press({ key: 'tab-sessions' })
+  await ui.press({ key: `open-${target}` })
+  expect(requests[0]?.slice(-3)).toEqual([target, `/home/test/.claude/projects/demo/${target}.jsonl`, 'here'])
+  await ui.unmount()
+})
+
+test('hai tài khoản trên một máy: mỗi tài khoản một file hạn mức, không đè nhau', async ($, on) => {
+  const files = new Map<string, string>()
+  const A = '6786a6b3-eabd-4b53-9145-73b1f3557bc7'
+  const B = 'c35b841e-ff46-4af1-aa31-56a76cd1ec1c'
+  // Tài khoản B đã ghi 96% của nó.
+  files.set(
+    `/home/test/.claude/token-meter/limits-${B}.json`,
+    JSON.stringify({ fiveHour: null, sevenDay: { percentUsed: 96, resetsAt: '2026-12-18T14:00:00Z', readAt: 9e15 } }),
+  )
+  setup(on, [{ kind: 'seven_day', percentUsed: 91, resetsAt: '2026-12-18T08:00:00Z' }], files, [], [], undefined, {
+    CLAUDE_CODE_ACCOUNT_UUID: A,
+  })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+
+  const a = JSON.parse(files.get(`/home/test/.claude/token-meter/limits-${A}.json`) ?? '{}') as { sevenDay: Reading }
+  expect(a.sevenDay.percentUsed).toBe(91)
+  const b = JSON.parse(files.get(`/home/test/.claude/token-meter/limits-${B}.json`) ?? '{}') as { sevenDay: Reading }
+  expect(b.sevenDay.percentUsed).toBe(96)
+  expect(files.has(LIMITS)).toBe(false)
+})
+
+test('panel hiện sẵn phiên của hai tài khoản, bấm là mở trong cửa sổ này', async ($, on) => {
+  const requests: string[][] = []
+  const id = '11111111-1111-4111-8111-111111111111'
+  const target = '22222222-2222-4222-8222-222222222222'
+  on('session.id', () => ({ value: id }))
+  on('session.info', () => ({ value: {
+    platform: 'macos', transcriptPath: `/home/test/.claude/projects/demo/${id}.jsonl`, state: { status: 'idle' },
+  } }))
+  setup(on, [], new Map(), [], requests)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  // Danh sách đọc nền sau khi mở phiên: nhường lượt cho tới khi có.
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (let i = 0; i < 50 && !(await ui.find({ type: 'Button', key: 'tab-sessions' })); i++) {
+    await ui.unmount()
+    await Promise.resolve()
+    ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  }
+  // Mặc định ở tab Tài khoản này: chưa thấy dòng phiên cho tới khi sang tab Phiên.
+  expect(await ui.find({ type: 'Button', key: `open-${target}` })).toBeFalsy()
+  await ui.press({ key: 'tab-sessions' })
+  expect(await ui.find({ key: 'history-query' })).toBeTruthy()
+  await ui.press({ key: `open-${target}` })
+  expect(requests[0]?.slice(-3)).toEqual([target, `/home/test/.claude/projects/demo/${target}.jsonl`, 'here'])
+  await ui.unmount()
+})
+
+test('danh sách phiên ghi tên tài khoản; nút Chuyển tài khoản xổ danh sách và gửi phiên sang cửa sổ kia', async ($, on) => {
+  const requests: string[][] = []
+  const id = '11111111-1111-4111-8111-111111111111'
+  const target = '22222222-2222-4222-8222-222222222222'
+  on('session.id', () => ({ value: id }))
+  on('session.info', () => ({ value: {
+    platform: 'macos', transcriptPath: `/home/test/.claude/projects/demo/${id}.jsonl`, state: { status: 'idle' },
+  } }))
+  setup(on, [], new Map(), [], requests, () => ({ window: 1_000_000, tokens: 540_000 }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (let i = 0; i < 50 && !(await ui.find({ type: 'Button', key: 'tab-sessions' })); i++) {
+    await ui.unmount()
+    await Promise.resolve()
+    ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  }
+  // Mặc định ở tab Tài khoản này: chưa thấy dòng phiên cho tới khi sang tab Phiên.
+  expect(await ui.find({ type: 'Button', key: `open-${target}` })).toBeFalsy()
+  await ui.press({ key: 'tab-sessions' })
+  expect(await ui.find({ type: 'Button', key: 'resume-other-desktop' })).toBeFalsy()
+  // Tab Phiên các tài khoản: dòng phiên ghi tên tài khoản; quay về tab Tài khoản này để chuyển.
+  expect(await ui.find({ type: 'Text', text: /phu@example\.com · / })).toBeTruthy()
+  // Lọc theo tài khoản: phiên của phu@ ẩn khi chọn chinh@, hiện lại khi chọn phu@ hoặc Tất cả.
+  await ui.select({ key: 'filter-account', value: 'aaaa1111-0000-4000-8000-000000000000' })
+  expect(await ui.find({ type: 'Button', key: `open-${target}` })).toBeFalsy()
+  await ui.select({ key: 'filter-account', value: 'bbbb2222-0000-4000-8000-000000000000' })
+  expect(await ui.find({ type: 'Button', key: `open-${target}` })).toBeTruthy()
+  await ui.select({ key: 'filter-account', value: 'all' })
+  await ui.press({ key: 'tab-usage' })
+  // Nút Tài khoản: xổ danh sách, có nút Thu gọn trước (không tự thu gọn), chọn là gửi phiên sang cửa sổ kia.
+  expect(await ui.find({ type: 'Button', key: 'switch-session-bbbb2222-0000-4000-8000-000000000000' })).toBeFalsy()
+  await ui.press({ key: 'switch-account' })
+  expect(await ui.find({ type: 'Text', text: /540K token/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Button', key: 'compact-first' })).toBeTruthy()
+  const B = 'bbbb2222-0000-4000-8000-000000000000'
+  await ui.press({ key: `switch-session-${B}` })
+  expect(requests[0]?.slice(-4)).toEqual([id, `/home/test/.claude/projects/demo/${id}.jsonl`, 'to', 'Claude-Second'])
+  expect(await ui.find({ type: 'Button', key: `switch-session-${B}` })).toBeFalsy()
+  // Chỉ chuyển tài khoản: chỉ đưa cửa sổ của hồ sơ đó lên, không mở phiên nào.
+  await ui.press({ key: 'switch-account' })
+  await ui.press({ key: `switch-only-${B}` })
+  expect(requests[1]?.slice(-2)).toEqual(['focus', 'Claude-Second'])
+  await ui.unmount()
+})
+
+test('phiên hiện tại đang chạy vẫn mở được phiên khác; chỉ chuyển chính nó mới phải đợi', async ($, on) => {
+  const requests: string[][] = []
+  const toasts: string[] = []
+  const id = '11111111-1111-4111-8111-111111111111'
+  const target = '22222222-2222-4222-8222-222222222222'
+  on('session.id', () => ({ value: id }))
+  on('session.info', () => ({ value: {
+    platform: 'macos', transcriptPath: `/home/test/.claude/projects/demo/${id}.jsonl`, state: { status: 'busy' },
+  } }))
+  setup(on, [], new Map(), toasts, requests)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (let i = 0; i < 50 && !(await ui.find({ type: 'Button', key: 'tab-sessions' })); i++) {
+    await ui.unmount()
+    await Promise.resolve()
+    ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  }
+  // Mặc định ở tab Tài khoản này: chưa thấy dòng phiên cho tới khi sang tab Phiên.
+  expect(await ui.find({ type: 'Button', key: `open-${target}` })).toBeFalsy()
+  await ui.press({ key: 'tab-sessions' })
+  // Mở phiên khác trong cửa sổ này: được, dù phiên hiện tại đang chạy.
+  await ui.press({ key: `open-${target}` })
+  expect(requests.length).toBe(1)
+  expect(requests[0]?.slice(-3)).toEqual([target, `/home/test/.claude/projects/demo/${target}.jsonl`, 'here'])
+  // Chuyển chính phiên đang chạy sang tài khoản kia: phải đợi.
+  await ui.press({ key: 'switch-account' })
+  // Đang chạy thì không hiện nút chuyển phiên, chỉ báo khi nào chuyển được; vẫn mở được cửa sổ.
+  expect(await ui.find({ type: 'Button', key: 'switch-session-bbbb2222-0000-4000-8000-000000000000' })).toBeFalsy()
+  expect(await ui.find({ type: 'Text', text: /khi lượt xong/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Button', key: 'switch-only-bbbb2222-0000-4000-8000-000000000000' })).toBeTruthy()
+  expect(requests.length).toBe(1)
+  await ui.unmount()
+})
+
+test('ba tài khoản: danh sách xổ xuống có đủ hai tài khoản khác, chuyển đúng hồ sơ, có nút Thêm tài khoản', async ($, on) => {
+  const requests: string[][] = []
+  const toasts: string[] = []
+  const id = '11111111-1111-4111-8111-111111111111'
+  const C = 'cccc3333-0000-4000-8000-000000000000'
+  ACCOUNTS = [
+    ...TWO_ACCOUNTS,
+    { account: C, label: 'ba@example.com', profile: 'Claude-3', here: false, plan: { t: 1, sd: 42 } },
+  ]
+  on('session.id', () => ({ value: id }))
+  on('session.info', () => ({ value: {
+    platform: 'macos', transcriptPath: `/home/test/.claude/projects/demo/${id}.jsonl`, state: { status: 'idle' },
+  } }))
+  setup(on, [], new Map(), toasts, requests)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (let i = 0; i < 50 && !(await ui.find({ type: 'Button', key: 'tab-sessions' })); i++) {
+    await ui.unmount()
+    await Promise.resolve()
+    ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  }
+  await ui.press({ key: 'switch-account' })
+  expect(await ui.find({ type: 'Button', key: 'switch-session-bbbb2222-0000-4000-8000-000000000000' })).toBeTruthy()
+  expect(await ui.find({ type: 'Button', key: `switch-session-${C}` })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /tuần 42%/ })).toBeTruthy()
+  await ui.press({ key: `switch-session-${C}` })
+  expect(requests[0]?.slice(-2)).toEqual(['to', 'Claude-3'])
+  await ui.press({ key: 'switch-account' })
+  await ui.press({ key: 'add-account' })
+  expect(requests[1]?.slice(-1)).toEqual(['add'])
+  await ui.unmount()
+  ACCOUNTS = TWO_ACCOUNTS
+})
+
+test('tài khoản này sắp hết: gợi ý tài khoản còn dư nhiều nhất, xếp nó đầu danh sách', async ($, on) => {
+  const requests: string[][] = []
+  const id = '11111111-1111-4111-8111-111111111111'
+  const [A, B] = TWO_ACCOUNTS
+  const C = 'cccc3333-0000-4000-8000-000000000000'
+  ACCOUNTS = [
+    { ...A!, plan: { t: 1, fh: 20, sd: 95 } },
+    { ...B!, plan: { t: 1, fh: 15, sd: 98 } },
+    { account: C, label: 'ba@example.com', profile: 'Claude-3', here: false, plan: { t: 1, fh: 5, sd: 30 } },
+  ]
+  on('session.id', () => ({ value: id }))
+  on('session.info', () => ({ value: {
+    platform: 'macos', transcriptPath: `/home/test/.claude/projects/demo/${id}.jsonl`, state: { status: 'idle' },
+  } }))
+  setup(on, [], new Map(), [], requests)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  let ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (let i = 0; i < 50 && !(await ui.find({ type: 'Button', key: `suggest-${C}` })); i++) {
+    await ui.unmount()
+    await Promise.resolve()
+    ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  }
+  // Gợi ý thẳng tài khoản ba@ (còn 70%), không gợi ý phu@ (tuần 98%).
+  expect(await ui.find({ type: 'Text', text: /ba@example\.com còn 70%/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Button', key: `suggest-${B!.account}` })).toBeFalsy()
+  await ui.press({ key: `suggest-${C}` })
+  expect(requests[0]?.slice(-2)).toEqual(['to', 'Claude-3'])
+  // Trong danh sách: ba@ được đánh dấu nên dùng.
+  await ui.press({ key: 'switch-account' })
+  expect(await ui.find({ type: 'Text', text: /nên dùng/ })).toBeTruthy()
+  await ui.unmount()
+  ACCOUNTS = TWO_ACCOUNTS
+})
+
+test('so bản: bản chính thức mới hơn beta cùng số, beta.15 mới hơn beta.9', () => {
+  expect(compareVersions('0.8.0', '0.8.0-beta.15')).toBeGreaterThan(0)
+  expect(compareVersions('0.8.0-beta.15', '0.8.0-beta.9')).toBeGreaterThan(0)
+  expect(compareVersions('0.8.1', '0.8.0')).toBeGreaterThan(0)
+  expect(compareVersions('0.7.3', '0.8.0-beta.1')).toBeLessThan(0)
+  expect(compareVersions('0.8.0', '0.8.0')).toBe(0)
+})
+

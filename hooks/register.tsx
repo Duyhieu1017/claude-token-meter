@@ -19,6 +19,410 @@ const sevenDay = atom({ plugin: 'token-meter', key: 'sevenDay' } as const, null,
 const lastError = atom({ plugin: 'token-meter', key: 'error' } as const, null)
 const sortBy = atom({ plugin: 'token-meter', key: 'sort' } as const, 'recent')
 
+let sending = false
+
+async function desktopSession($: EngineInterface) {
+  const info = await $.session.info()
+  if (info.platform !== 'macos' || info.isHosted || info.isWorkspaceRemote) return null
+  const id = await $.session.id()
+  if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) return null
+  const root = await claudeDir($)
+  const prefix = `${root}/projects/`
+  const path = info.transcriptPath
+  if (!root || !path.startsWith(prefix) || !path.endsWith(`/${id}.jsonl`)) return null
+  if (path.slice(prefix.length).split('/').length !== 2) return null
+  return { id, path, status: info.state?.status }
+}
+
+type HistoryItem = { id: string; title: string; profile: string; path: string; last: number; accounts?: string[] }
+let historyPage = 0
+let historyQuery = ''
+const pageSize = 8
+/** Màu tên phiên đang mở ở cửa sổ này: cam Claude của theme. */
+const CURRENT_COLOR = 'claude'
+const SIDE_COLORS = { here: '#5B8DEF', there: '#D97757', both: '#8B8D98' } as const
+/** Màu cho từng tài khoản theo thứ tự trong danh sách (tài khoản của cửa sổ này luôn đứng đầu). */
+const ACCOUNT_COLORS = ['#5B8DEF', '#D97757', '#3FB68B', '#B27CE0', '#E0B04F', '#4FB6C9']
+/** Phiên có hoạt động ở cửa sổ kia trong khoảng này thì có thể vẫn đang mở bên đó. */
+const OPEN_ELSEWHERE_MS = 5 * 60_000
+
+/** Danh sách tài khoản của nút Chuyển tài khoản đang xổ xuống hay không. */
+let switchOpen = false
+/** Tab của panel: số liệu của tài khoản đang dùng, hay danh sách phiên của mọi tài khoản. */
+let panelTab: 'usage' | 'sessions' = 'usage'
+/** Lọc tab Phiên theo một tài khoản (id tài khoản); null là tất cả. */
+let sessionsAccount: string | null = null
+
+const sideName = (side: Side | undefined) =>
+  side?.label || (side?.account ? `tài khoản ${side.account.slice(0, 8)}` : 'tài khoản kia')
+
+/** Mọi phiên của cả hai tài khoản, mới nhất trước; panel hiện vài phiên đầu, màn Lịch sử hiện hết. */
+let allSessions: HistoryItem[] = []
+
+type PlanSample = { t: number; fh?: number; sd?: number }
+type Side = { account: string; label: string; plan?: PlanSample | null; profile?: string; here?: boolean }
+/** Mọi tài khoản trên máy (mỗi hồ sơ Claude Desktop một tài khoản), tài khoản của cửa sổ này đứng đầu. */
+let accountsList: Side[] = []
+const accountColor = (account: string) => {
+  const index = accountsList.findIndex(acc => acc.account === account)
+  return ACCOUNT_COLORS[(index < 0 ? 1 : index) % ACCOUNT_COLORS.length] ?? SIDE_COLORS.there
+}
+
+/**
+ * Số hạn mức app đã lưu cho tài khoản này (đúng số thẻ hạn mức của app, có ngay khi mở phiên).
+ * App không lưu giờ reset: giữ giờ reset đang biết nếu cửa sổ đó chưa qua lúc lấy mẫu.
+ */
+async function takePlanSample($: EngineInterface, plan: PlanSample | null | undefined) {
+  if (!plan?.t) return
+  const keep = (r: FiveHour | null) => (r?.resetsAt && Date.parse(r.resetsAt) > plan.t ? r.resetsAt : undefined)
+  const shownFive = await read($, fiveHour)
+  const shownWeek = await read($, sevenDay)
+  await syncLimits($, {
+    fiveHour: plan.fh === undefined ? null : { percentUsed: plan.fh, resetsAt: keep(shownFive), readAt: plan.t },
+    sevenDay: plan.sd === undefined ? null : { percentUsed: plan.sd, resetsAt: keep(shownWeek), readAt: plan.t },
+  })
+}
+/** Tài khoản của cửa sổ này và của cửa sổ kia, kèm tên hiển thị (email) nếu bên đó đã ghi. */
+let sides: { here?: Side; there?: Side } = {}
+
+/**
+ * Ghi "phiên này thuộc tài khoản này từ bây giờ" mỗi khi người dùng gửi câu lệnh. scan.py dùng nó để
+ * chia câu trả lời của phiên dùng chung hai tài khoản đúng cho tài khoản đã trả lời.
+ */
+async function markOwner($: EngineInterface) {
+  const account = await accountId($)
+  const dir = await claudeDir($)
+  if (!account || !dir) return
+  const session = await $.session.id()
+  const path = `${dir}/token-meter/owners.jsonl`
+  let lines: string[] = []
+  try {
+    lines = (await $.fs.read(path)).split('\n').filter(Boolean)
+  } catch {
+    // chưa có file
+  }
+  // Bỏ ghi chép trùng tài khoản liên tiếp của cùng phiên; giữ tối đa 5.000 dòng gần nhất.
+  const last = [...lines].reverse().find(line => line.includes(`"s":"${session}"`))
+  if (last && last.includes(`"a":"${account}"`)) return
+  lines.push(JSON.stringify({ s: session, a: account, t: await $.clock.now() }))
+  try {
+    await $.fs.write(path, `${lines.slice(-5000).join('\n')}\n`)
+  } catch {
+    // lần sau ghi lại
+  }
+}
+
+/** Ghi email của tài khoản đang chạy vào accounts.json để cửa sổ kia hiện được tên tài khoản này. */
+async function rememberAccount($: EngineInterface) {
+  const account = await accountId($)
+  const email = await $.env.get('CLAUDE_CODE_USER_EMAIL')
+  const dir = await claudeDir($)
+  if (!account || !email || !dir) return
+  const path = `${dir}/token-meter/accounts.json`
+  let known: Record<string, string> = {}
+  try {
+    known = JSON.parse(await $.fs.read(path)) as Record<string, string>
+  } catch {
+    // chưa có file
+  }
+  if (known[account] === email) return
+  try {
+    await $.fs.write(path, JSON.stringify({ ...known, [account]: email }))
+  } catch {
+    // lần sau ghi lại
+  }
+}
+
+async function loadSessions($: EngineInterface, id: string, quiet: boolean) {
+  try {
+    const root = await claudeDir($)
+    const python = await findPython($)
+    const result = await $.process.run([
+      ...python, '-I', `${$.plugin.root}/scripts/history.py`, `${root}/projects`, id, (await accountId($)) ?? '',
+    ], { timeoutMs: 30_000 })
+    const data = JSON.parse(result.stdout) as {
+      rows?: HistoryItem[]
+      error?: string
+      here?: Side
+      there?: Side
+      accounts?: Side[]
+    }
+    if (!data.rows) {
+      if (!quiet) $.ui.toast(data.error ?? 'Không đọc được lịch sử.')
+      return false
+    }
+    await takePlanSample($, data.here?.plan)
+    const next = { here: data.here, there: data.there }
+    const nextAccounts = data.accounts ?? [data.here, data.there].filter((x): x is Side => !!x?.account)
+    if (
+      JSON.stringify(data.rows) !== JSON.stringify(allSessions) ||
+      JSON.stringify(next) !== JSON.stringify(sides) ||
+      JSON.stringify(nextAccounts) !== JSON.stringify(accountsList)
+    ) {
+      allSessions = data.rows
+      sides = next
+      accountsList = nextAccounts
+      bump($)
+    }
+    return true
+  } catch {
+    if (!quiet) $.ui.toast('Không đọc được danh sách phiên trên máy.')
+    return false
+  }
+}
+
+/** Đang đọc danh sách phiên lần đầu (chưa có gì để hiện). */
+let sessionsLoading = false
+
+/**
+ * Mở tab Phiên ngay bằng danh sách đã có (đọc nền theo nhịp quét log), rồi đọc lại ở nền:
+ * không bắt người dùng chờ history.py mỗi lần bấm tab.
+ */
+async function showHistory($: EngineInterface, id: string) {
+  panelTab = 'sessions'
+  historyQuery = ''
+  historyPage = 0
+  sessionsLoading = allSessions.length === 0
+  bump($)
+  try {
+    await loadSessions($, id, !sessionsLoading)
+  } finally {
+    if (sessionsLoading) {
+      sessionsLoading = false
+      bump($)
+    }
+  }
+}
+
+/** Nút ↻ của tab Phiên: đọc lại ngay, báo lỗi nếu có. */
+async function reloadSessions($: EngineInterface, id: string) {
+  if (await loadSessions($, id, false)) $.ui.toast('Đã đọc lại danh sách phiên.')
+}
+
+/** Đọc lại danh sách phiên cùng nhịp quét log, không báo lỗi (chạy nền). */
+async function refreshSessions($: EngineInterface) {
+  const local = await desktopSession($).catch(() => null)
+  if (local) await loadSessions($, local.id, true)
+}
+
+/** Từ mức này panel nhắc /compact trước khi mở phiên ở tài khoản kia (bộ nhớ đệm gắn với từng tài khoản). */
+const COMPACT_MIN_TOKENS = 40_000
+
+/** Số token ngữ cảnh của phiên đang mở, cập nhật sau mỗi câu trả lời. */
+let contextTokens = 0
+
+/** Mức dùng cao nhất trong hai cửa sổ 5 giờ và tuần; undefined khi chưa có số. */
+const worst = (acc?: Side) => {
+  const xs = [acc?.plan?.fh, acc?.plan?.sd].filter((x): x is number => x !== undefined)
+  return xs.length ? Math.round(Math.max(...xs)) : undefined
+}
+/** Từ mức này coi tài khoản là sắp hết: không gợi ý chuyển sang, tô cảnh báo. */
+const HOT_PERCENT = 90
+const level = (acc?: Side) => {
+  const w = worst(acc)
+  return w === undefined ? 'unknown' : w >= HOT_PERCENT ? 'hot' : w >= 70 ? 'warm' : 'ok'
+}
+const accountLevelColor = (acc?: Side) => ({ hot: 'error', warm: 'warning' } as Record<string, string>)[level(acc)]
+const usageText = (acc?: Side) =>
+  [acc?.plan?.fh === undefined ? '' : `5h ${Math.round(acc.plan.fh)}%`, acc?.plan?.sd === undefined ? '' : `tuần ${Math.round(acc.plan.sd)}%`]
+    .filter(Boolean)
+    .join(' · ')
+/** Tài khoản còn dư nhiều nhất đứng đầu; chưa có số xếp cuối. */
+const rankAccounts = (list: Side[]) => [...list].sort((a, b) => (worst(a) ?? 101) - (worst(b) ?? 101))
+
+/** Thu gọn ngữ cảnh trước khi chuyển phiên để tài khoản mới không phải đọc lại cả ngữ cảnh dài. */
+async function compactFirst($: EngineInterface) {
+  $.ui.toast('Đang thu gọn ngữ cảnh…', { timeoutMs: 8_000 })
+  try {
+    const result = await $.session.compact({})
+    if (result && 'skip' in result && result.skip) $.ui.toast(`Không thu gọn: ${result.skip}`)
+    else $.ui.toast('Đã thu gọn. Giờ chuyển phiên sẽ nhẹ hơn.')
+  } catch {
+    $.ui.toast('Chưa thu gọn được lúc này. Gõ /compact trong ô chat.')
+  }
+}
+
+const SWIFT_MESSAGES: Record<string, string> = {
+  COUNT: 'Không đọc được các bản Claude đang chạy trên máy.',
+  FOCUS: 'Không xác định được cửa sổ nguồn. Bấm lại từ cửa sổ đang dùng.',
+  PROFILE: 'Không mở được hồ sơ Claude của tài khoản đó.',
+  MISSING: 'Chưa tìm thấy file lịch sử của phiên này.',
+  'ERROR -1743': 'macOS từ chối quyền Tự động hóa tới Claude.',
+  LAUNCHED: 'Đã mở Claude của tài khoản đó.',
+  BEHIND: 'Cửa sổ đã mở nhưng nằm sau cửa sổ này vì macOS chặn. Bấm Cmd+Tab để sang, hoặc bật quyền Trợ năng cho Claude (Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng) để mod tự đưa lên.',
+  LAUNCHED_BEHIND: 'Đã mở Claude của tài khoản đó. Cửa sổ đã mở nhưng nằm sau cửa sổ này vì macOS chặn. Bấm Cmd+Tab để sang, hoặc bật quyền Trợ năng cho Claude (Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng) để mod tự đưa lên.',
+  SENT: 'Đã gửi yêu cầu mở phiên. Kiểm tra tài khoản và phiên ở cửa sổ đích.',
+  LAUNCHED_SENT: 'Đã mở Claude của tài khoản đó và chuyển phiên sang.',
+}
+
+/** Nơi phát hành: plugin.json trên nhánh main của repo GitHub. */
+const RELEASE_MARKETPLACE = 'claude-token-meter'
+const RELEASE_MANIFEST = 'https://raw.githubusercontent.com/Duyhieu1017/claude-token-meter/main/.claude-plugin/plugin.json'
+/** Kiểm tra bản mới mỗi 6 giờ (và lúc mở phiên). */
+const UPDATE_CHECK_MS = 6 * 60 * 60_000
+
+/** Bản trên GitHub mới hơn bản đang chạy; null khi không có hoặc chưa kiểm tra được. */
+let newerVersion: string | null = null
+let updating = false
+
+/** So hai bản dạng 0.8.0 / 0.8.0-beta.3: >0 khi a mới hơn b. Bản chính thức mới hơn bản beta cùng số. */
+export function compareVersions(a: string, b: string) {
+  const parse = (v: string) => {
+    const [core = '', pre] = v.trim().split('-', 2)
+    return { nums: core.split('.').map(n => Number.parseInt(n, 10) || 0), pre }
+  }
+  const x = parse(a)
+  const y = parse(b)
+  for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) {
+    const d = (x.nums[i] ?? 0) - (y.nums[i] ?? 0)
+    if (d) return d
+  }
+  if (x.pre === y.pre) return 0
+  if (!x.pre) return 1
+  if (!y.pre) return -1
+  const n = (p: string) => Number.parseInt(p.split('.').pop() ?? '', 10)
+  const [pa, pb] = [n(x.pre), n(y.pre)]
+  return Number.isNaN(pa) || Number.isNaN(pb) ? x.pre.localeCompare(y.pre) : pa - pb
+}
+
+/** Plugin cài từ marketplace nằm ở .../plugins/cache/<marketplace>/<plugin>/<bản>; bản chạy thử từ thư mục khác thì không cập nhật. */
+function installedFrom($: EngineInterface) {
+  const parts = $.plugin.root.replace(/\\/g, '/').split('/')
+  const i = parts.lastIndexOf('cache')
+  return i >= 0 && parts[i - 1] === 'plugins' ? parts[i + 1] : undefined
+}
+
+async function localVersion($: EngineInterface) {
+  const manifest = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`)) as { version?: string }
+  return manifest.version ?? '0.0.0'
+}
+
+/** Chỉ đọc plugin.json công khai trên GitHub (GET, không gửi dữ liệu gì của máy). */
+async function checkForUpdate($: EngineInterface) {
+  if (installedFrom($) !== RELEASE_MARKETPLACE) return
+  try {
+    const res = await $.http.fetch(RELEASE_MANIFEST, { timeoutMs: 10_000 })
+    if (!res.ok) return
+    const remote = (JSON.parse(res.text) as { version?: string }).version
+    const next = remote && compareVersions(remote, await localVersion($)) > 0 ? remote : null
+    if (next !== newerVersion) {
+      newerVersion = next
+      bump($)
+    }
+  } catch {
+    // Mất mạng hay GitHub lỗi: thử lại lần sau, không báo.
+  }
+}
+
+/** Đường dẫn chương trình claude đang chạy phiên này (app desktop không để claude trong PATH). */
+async function claudeBinary($: EngineInterface) {
+  const pid = (await $.process.hookEnv()).CLAUDE_PID
+  if (pid && /^\d+$/.test(pid)) {
+    const ps = await $.process.run(['ps', '-o', 'comm=', '-p', pid]).catch(() => null)
+    const path = ps?.stdout.trim()
+    if (ps?.exitCode === 0 && path?.startsWith('/')) return path
+  }
+  return 'claude'
+}
+
+async function runUpdate($: EngineInterface) {
+  if (updating || !newerVersion) return
+  updating = true
+  bump($)
+  const target = newerVersion
+  try {
+    const claude = await claudeBinary($)
+    // Đọc lại danh mục của marketplace trước, rồi mới cập nhật plugin.
+    await $.process.run([claude, 'plugin', 'marketplace', 'update', RELEASE_MARKETPLACE], { timeoutMs: 120_000 })
+    const result = await $.process.run([claude, 'plugin', 'update', `token-meter@${RELEASE_MARKETPLACE}`], { timeoutMs: 120_000 })
+    if (result.exitCode === 0) {
+      newerVersion = null
+      $.ui.toast(`Đã tải bản ${target}. Mở phiên mới để dùng bản này.`, { timeoutMs: 15_000 })
+    } else {
+      $.ui.toast(`Chưa cập nhật được. Chạy trong terminal: claude plugin update token-meter@${RELEASE_MARKETPLACE}`, { timeoutMs: 20_000 })
+    }
+  } catch {
+    $.ui.toast(`Chưa cập nhật được. Chạy trong terminal: claude plugin update token-meter@${RELEASE_MARKETPLACE}`, { timeoutMs: 20_000 })
+  } finally {
+    updating = false
+    bump($)
+  }
+}
+
+async function runSwift($: EngineInterface, args: string[]) {
+  const result = await $.process.run(
+    ['/usr/bin/swift', `${$.plugin.root}/scripts/resume-desktop.swift`, ...args],
+    { timeoutMs: 120_000 },
+  )
+  if (result.exitCode !== 0) throw new Error('swift')
+  return result.stdout.trim()
+}
+
+/** Chỉ chuyển tài khoản: đưa cửa sổ của hồ sơ đó lên trước (mở app nếu chưa chạy), không mở phiên nào. */
+async function focusProfile($: EngineInterface, profile: string) {
+  $.ui.toast('Đang chuyển tài khoản… (mở app nếu chưa chạy)', { timeoutMs: 8_000 })
+  try {
+    const out = await runSwift($, ['focus', profile])
+    if (out !== 'FOCUSED') $.ui.toast(SWIFT_MESSAGES[out] ?? 'macOS chưa xác nhận việc chuyển cửa sổ.', { timeoutMs: 15_000 })
+  } catch {
+    $.ui.toast('Không chạy được Swift. Kiểm tra Xcode Command Line Tools trên Mac.')
+  }
+}
+
+/** Thêm tài khoản: tạo hồ sơ Claude-<n> mới và mở app để đăng nhập tài khoản mới. */
+async function addAccount($: EngineInterface) {
+  $.ui.toast('Đang tạo hồ sơ mới…', { timeoutMs: 8_000 })
+  try {
+    const out = await runSwift($, ['add'])
+    const [kind = '', name = ''] = out.split(' ')
+    const next = 'Đăng nhập tài khoản mới trong cửa sổ đó, rồi mở một phiên Code bất kỳ để token-meter nhận tài khoản.'
+    const behind = kind.endsWith('_BEHIND') ? ` ${SWIFT_MESSAGES.BEHIND}` : ''
+    if (kind.startsWith('ADDED')) {
+      $.ui.toast(`Đã tạo và mở hồ sơ mới ${name}. ${next}${behind}`, { timeoutMs: 20_000 })
+    } else if (kind.startsWith('REUSED')) {
+      $.ui.toast(`Hồ sơ ${name} đã thêm trước đó nhưng chưa đăng nhập, mở lại hồ sơ này. ${next}${behind}`, {
+        timeoutMs: 20_000,
+      })
+    } else {
+      $.ui.toast('Không tạo được hồ sơ mới.')
+    }
+  } catch {
+    $.ui.toast('Không chạy được Swift. Kiểm tra Xcode Command Line Tools trên Mac.')
+  }
+}
+
+async function resumeDesktop($: EngineInterface, displayedId: string, selected?: HistoryItem, profile?: string) {
+  if (sending) return
+  sending = true
+  try {
+    const current = await desktopSession($)
+    if (!current || current.id !== displayedId) {
+      $.ui.toast('Phiên đã thay đổi. Mở lại bảng Token Meter.')
+      return
+    }
+    // Chỉ cần đợi khi chuyển CHÍNH phiên đang chạy sang tài khoản kia (hai cửa sổ cùng ghi một phiên).
+    // Mở một phiên khác trong cửa sổ này thì phiên đang chạy vẫn chạy tiếp ở nền.
+    if (!selected && current.status !== 'idle') {
+      $.ui.toast('Chờ Claude hoàn tất lượt hiện tại rồi mới chuyển phiên này sang tài khoản kia.')
+      return
+    }
+    if (!selected) $.ui.toast('Đang chuyển phiên sang tài khoản kia… (mở app nếu chưa chạy)', { timeoutMs: 8_000 })
+    const result = await $.process.run([
+      '/usr/bin/swift', `${$.plugin.root}/scripts/resume-desktop.swift`,
+      ...(selected ? [selected.id, selected.path, 'here'] : profile ? [current.id, current.path, 'to', profile] : [current.id, current.path]),
+    ], { timeoutMs: 120_000 })
+    if (result.exitCode !== 0) {
+      $.ui.toast('Không chạy được Swift. Kiểm tra Xcode Command Line Tools trên Mac.')
+      return
+    }
+    $.ui.toast(SWIFT_MESSAGES[result.stdout.trim()] ?? 'macOS chưa xác nhận yêu cầu mở phiên.')
+  } catch {
+    $.ui.toast('Không gọi được trình mở phiên trên macOS.')
+  } finally {
+    sending = false
+  }
+}
+
 const total = (u: Usage) => u.in + u.out + u.cr + u.cw
 
 const fmt = (n: number) => {
@@ -243,6 +647,7 @@ let isScanning = false
 let isLoading = false
 let lastFingerprint = ''
 let timer: Timer | undefined
+let updateTimer: Timer | undefined
 // Đo và nhớ lần vẽ: app có thể gọi vẽ lại nhiều lần (cuộn, đổi kích thước) khi dữ liệu không đổi.
 let renderCalls = 0
 let renderBuilds = 0
@@ -328,9 +733,36 @@ async function findPython($: EngineInterface) {
   throw new Error('Không tìm thấy Python 3 (đã thử python3, python, py -3)')
 }
 
+/**
+ * Tài khoản đang đăng nhập: app desktop truyền CLAUDE_CODE_ACCOUNT_UUID cho từng phiên. Hai tài khoản
+ * trên một máy có hạn mức riêng, nên mỗi tài khoản một file số hạn mức; trước đây dùng chung một file
+ * thì số tài khoản này đè số tài khoản kia (17/12: 96%/reset 21:00 đè 91%/15:00).
+ */
+async function accountId($: EngineInterface) {
+  const id = await $.env.get('CLAUDE_CODE_ACCOUNT_UUID')
+  return id && /^[0-9a-f-]{36}$/i.test(id) ? id.toLowerCase() : null
+}
+
+/** Nhãn ngắn của tài khoản để hiện trên panel: "tap…@gmail.com". */
+let accountLabel = ''
+
+async function loadAccountLabel($: EngineInterface) {
+  const email = await $.env.get('CLAUDE_CODE_USER_EMAIL')
+  if (email && email.includes('@')) {
+    const [user = '', domain = ''] = email.split('@')
+    accountLabel = `${user.slice(0, 3)}…@${domain}`
+  } else {
+    const id = await accountId($)
+    accountLabel = id ? `tài khoản ${id.slice(0, 8)}` : ''
+  }
+}
+
 async function limitsPath($: EngineInterface) {
   const dir = await claudeDir($)
-  return dir ? `${dir}/${LIMITS_FILE}` : null
+  if (!dir) return null
+  const account = await accountId($)
+  // Không biết tài khoản (CLI chạy ngoài app desktop): dùng file chung như bản cũ.
+  return account ? `${dir}/token-meter/limits-${account}.json` : `${dir}/${LIMITS_FILE}`
 }
 
 async function loadLimits($: EngineInterface): Promise<Limits> {
@@ -460,6 +892,9 @@ async function scan($: EngineInterface, force = false) {
         `${dir}/projects`,
         `${dir}/token-meter/cache.json`,
         String(days),
+        '0',
+        '0',
+        (await accountId($)) ?? '',
       ],
       { timeoutMs: 300_000 },
     )
@@ -487,11 +922,13 @@ async function scan($: EngineInterface, force = false) {
 async function takeReading(
 $: EngineInterface,
 limits: { kind: string; percentUsed: number; resetsAt?: string }[],
+fresh = false,
 ) {
   const now = await $.clock.now()
-  // Chưa gửi câu nào trong phiên này ⇒ số này là của lần trả lời cũ (có khi hàng giờ trước):
+  // Số đến từ một câu trả lời vừa xong (session.measure) là số mới, kể cả khi mod vừa nạp lại.
+  // Số đọc lúc mở phiên mà chưa gửi câu nào là của lần trả lời cũ (có khi hàng giờ trước):
   // đóng dấu 0 để nó chỉ lấp chỗ trống, không đè số mới của phiên khác.
-  const stamp = hasPrompted ? now : 0
+  const stamp = fresh || hasPrompted ? now : 0
   const pick = (kind: string): FiveHour | null => {
     const l = limits.find(x => x.kind === kind)
     return l ? { percentUsed: l.percentUsed, resetsAt: l.resetsAt, readAt: stamp } : null
@@ -538,26 +975,46 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command.register({ name: 'token-meter', description: 'Mở bảng token theo task và theo model' })
-
+    await loadAccountLabel($)
+    await rememberAccount($)
     const usage = await $.session.usage()
+    contextTokens = usage.context.tokens ?? 0
     await takeReading($, usage.rateLimits)
 
     void $.ui.open({ id: PANE, title: TITLE })
     void scanQuiet($)
+    void refreshSessions($)
+    void checkForUpdate($)
+    updateTimer?.cancel?.()
+    updateTimer = $.clock.every(UPDATE_CHECK_MS, () => void checkForUpdate($))
     timer?.cancel?.()
-    timer = $.clock.every(POLL_MS, () => void scanQuiet($))
+    timer = $.clock.every(POLL_MS, () => {
+      void scanQuiet($)
+      void refreshSessions($)
+    })
 
     return started
   })
 
   on('session.measure', async ($, e, next) => {
     const result = await next(e)
-    if (e.changed.includes('rateLimits')) await takeReading($, e.rateLimits)
+    if (e.changed.includes('context')) {
+      const tokens = e.context.tokens ?? 0
+      // Chỉ vẽ lại khi vượt / tụt qua ngưỡng nhắc, không vẽ lại mỗi câu.
+      if ((tokens >= COMPACT_MIN_TOKENS) !== (contextTokens >= COMPACT_MIN_TOKENS)) bump($)
+      contextTokens = tokens
+    }
+    if (e.changed.includes('rateLimits')) await takeReading($, e.rateLimits, true)
     return result
   })
 
   on('prompt.submit', async ($, e, next) => {
     hasPrompted = true
+    try {
+      await markOwner($)
+    } catch {
+      // không chặn câu lệnh
+    }
     // Chỉ nhắc — đọc số hỏng thì vẫn gửi câu lệnh, không bao giờ chặn người dùng.
     try {
       const r = ratio(current(await read($, fiveHour), 5 * HOUR, await $.clock.now()))
@@ -577,7 +1034,8 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     renderCalls += 1
     // App gọi vẽ lại mỗi lần cuộn: dữ liệu chưa đổi thì trả ngay bản đã dựng, không hỏi app gì.
-    const key = `${e.surface}|${dataVersion}|${isLoading}|${Math.floor(Date.now() / 60_000)}`
+    const local = e.surface === 'desktop' ? await desktopSession($).catch(() => null) : null
+    const key = `${e.surface}|${local?.id}|${dataVersion}|${isLoading}|${Math.floor(Date.now() / 60_000)}`
     if (key === lastKey && lastTree !== null) return lastTree as never
     if (isLoading && e.surface !== 'terminal') {
       const { Box, Text, Progress } = $.ui.resolve(e)
@@ -607,7 +1065,7 @@ export const register: Register = (on, options) => {
     const fiveLines = fh
       ? [
           fh.resetsAt ? `Reset sau ${countdown(Date.parse(fh.resetsAt) - now)} (${clock(Date.parse(fh.resetsAt))})` : '',
-          `Ngưỡng ${limitPercent}% · chỉ cảnh báo`,
+          limitPercent !== 100 ? `Ngưỡng ${limitPercent}%` : '',
         ].filter(Boolean)
       : ['Chờ câu trả lời đầu tiên của model']
     const weekLines = week
@@ -615,7 +1073,6 @@ export const register: Register = (on, options) => {
           week.resetsAt
             ? `Reset sau ${countdown(Date.parse(week.resetsAt) - now)} (${when(Date.parse(week.resetsAt), now)})`
             : '',
-          s ? `Máy này ${s.days} ngày: ${fmt(s.models.reduce((n, m) => n + total(m.d7), 0))} token` : '',
         ].filter(Boolean)
       : ['Chờ câu trả lời đầu tiên của model']
 
@@ -629,7 +1086,6 @@ export const register: Register = (on, options) => {
     const h5Cost = s ? s.models.reduce((n, m) => n + m.h5.c, 0) : 0
     const weekPct = week?.percentUsed ?? null
     const taskWeek = (t: TaskRow) => planShare(t.wk.c, wkCost, weekPct)
-    const taskFive = (t: TaskRow) => planShare(t.h5.c, h5Cost, r)
     const headline = (t: TaskRow) => {
       const share = taskWeek(t)
       return share !== null && t.wk.n > 0 ? `${planText(share)} tuần` : `${fmt(total(t.d7))} token`
@@ -671,8 +1127,286 @@ export const register: Register = (on, options) => {
     const { Box, Text, Button, Svg } = $.ui.resolve(e)
     const bar = (key: string, segs: Seg[]) => <Svg key={key} alt="" source={barSvg(key, segs)} />
 
+    // Một dòng phiên, dùng chung cho thẻ trên panel và màn Xem tất cả.
+    const sessionRow = (row: HistoryItem, keyPrefix: string) => {
+      const title = row.title || `Phiên ${row.id.slice(0, 8)}`
+      const owners = (row.accounts ?? []).map(id => accountsList.find(acc => acc.account === id) ?? { account: id, label: '' })
+      const side =
+        owners.length > 1
+          ? { color: SIDE_COLORS.both, text: owners.map(acc => sideName(acc)).join(', ') }
+          : owners.length === 1
+            ? { color: accountColor(owners[0]?.account ?? ''), text: sideName(owners[0]) }
+            : row.profile === 'there'
+              ? { color: SIDE_COLORS.there, text: sideName(sides.there) }
+              : { color: SIDE_COLORS.here, text: sideName(sides.here) }
+      if (local && row.id === local.id) {
+        return (
+          // Phiên đang mở: tên màu cam Claude để nổi khỏi các dòng khác.
+          <Box key={`${keyPrefix}-${row.id}`} flexDirection="column" gap="xs" paddingX="sm" paddingY="xs">
+            <Text weight="medium" color={CURRENT_COLOR} wrap="truncate-end">
+              {title}
+            </Text>
+            <Text size="caption" dimColor>
+              Đang mở ở cửa sổ này
+            </Text>
+          </Box>
+        )
+      }
+      const maybeOpenElsewhere = row.profile !== 'here' && now - row.last < OPEN_ELSEWHERE_MS
+      const elsewhereText = owners.length > 2 ? '· có thể đang mở ở cửa sổ khác' : '· có thể đang mở ở cửa sổ kia'
+      return (
+        <Button key={`${keyPrefix}-${row.id}`} plain onPress={() => local && resumeDesktop($, local.id, row)}>
+          <Box flexDirection="column" gap="xs" paddingX="sm" paddingY="xs">
+            <Text weight="medium" wrap="truncate-end">
+              {title}
+            </Text>
+            <Box flexDirection="row" gap="xs">
+              <Text size="caption" color={side.color}>
+                ●
+              </Text>
+              <Text size="caption" dimColor wrap="truncate-end">
+                {side.text} · {ago(row.last, now)}
+              </Text>
+              {maybeOpenElsewhere && (
+                <Text size="caption" color="warning">
+                  {elsewhereText}
+                </Text>
+              )}
+            </Box>
+          </Box>
+        </Button>
+      )
+    }
+
+    const { Input, Select } = $.ui.resolve(e)
+    const ownsRow = (row: HistoryItem, account: string) => {
+      if (row.accounts?.length) return row.accounts.includes(account)
+      // Dòng chưa ghi tài khoản: suy từ hồ sơ của cửa sổ.
+      const side = row.profile === 'there' ? sides.there : sides.here
+      return side?.account === account
+    }
+    const filterAccounts = accountsList.filter(acc => acc.account)
+    if (sessionsAccount && !filterAccounts.some(acc => acc.account === sessionsAccount)) sessionsAccount = null
+    const filtered = allSessions.filter(
+      row =>
+        (!sessionsAccount || ownsRow(row, sessionsAccount)) &&
+        `${row.title} ${row.id}`.toLowerCase().includes(historyQuery.toLowerCase()),
+    )
+    const pickAccount = (account: string | null) => {
+      sessionsAccount = account
+      historyPage = 0
+      bump($)
+    }
+    const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
+    const start = historyPage * pageSize
+    const sessionsContent = local && (
+      <Box flexDirection="column" gap="sm">
+        <Box flexDirection="row" gap="xs" alignItems="center">
+          <Box flexGrow={1} flexShrink={1}>
+            <Input key="history-query" placeholder="Tìm phiên" value={historyQuery} submitLabel="Tìm"
+              onSubmit={value => { historyQuery = value.trim(); historyPage = 0; bump($) }} />
+          </Box>
+          {filterAccounts.length > 1 && (
+            <Select
+              key="filter-account"
+              value={sessionsAccount ?? 'all'}
+              options={[
+                { value: 'all', label: 'Mọi tài khoản' },
+                ...filterAccounts.map(acc => ({ value: acc.account, label: sideName(acc) })),
+              ]}
+              onSelect={value => pickAccount(value === 'all' ? null : value)}
+            />
+          )}
+          <Button key="reload-history" label="↻" variant="secondary" onPress={() => reloadSessions($, local.id)} />
+        </Box>
+        <Box flexDirection="column" gap="sm" padding="xs" borderStyle="round" borderDimColor>
+          {filtered.length === 0 && (
+            <Box paddingX="sm" paddingY="xs">
+              <Text size="caption" dimColor>{sessionsLoading ? 'Đang đọc danh sách phiên…' : 'Không có phiên nào khớp.'}</Text>
+            </Box>
+          )}
+          {filtered.slice(start, start + pageSize).map(row => sessionRow(row, 'open'))}
+        </Box>
+        {pages > 1 && (
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+            <Button key="prev" label="‹ Trước" variant="secondary" onPress={() => { if (historyPage > 0) { historyPage--; bump($) } }} />
+            <Text size="caption" dimColor tabular>
+              Trang {historyPage + 1} / {pages}
+            </Text>
+            <Button key="next" label="Sau ›" variant="secondary" onPress={() => { if (start + pageSize < filtered.length) { historyPage++; bump($) } }} />
+          </Box>
+        )}
+      </Box>
+    )
+
     const tree = (
       <Box flexDirection="column" gap="md" padding="sm">
+        {newerVersion && (
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+            <Text size="caption" color="claude">Có bản mới {newerVersion}</Text>
+            <Button
+              key="update-plugin"
+              label={updating ? 'Đang cập nhật…' : 'Cập nhật'}
+              variant="secondary"
+              onPress={() => void runUpdate($)}
+            />
+          </Box>
+        )}
+        {local && (() => {
+          const others = rankAccounts(accountsList.filter(acc => !acc.here && acc.account))
+          const best = others.find(acc => level(acc) !== 'hot')
+          // Tài khoản này: dùng đúng số của hai thẻ 5 GIỜ / TUẦN (số mới nhất của mọi nguồn), không số app lưu lúc trước.
+          const here: Side | undefined = sides.here && {
+            ...sides.here,
+            plan: { t: now, fh: fh?.percentUsed ?? sides.here.plan?.fh, sd: week?.percentUsed ?? sides.here.plan?.sd },
+          }
+          const hereHot = level(here) === 'hot'
+          const busy = local.status !== 'idle'
+          const moveTo = (acc: Side) => {
+            switchOpen = false
+            bump($)
+            void resumeDesktop($, local.id, undefined, acc.profile)
+          }
+          return (
+            <Box flexDirection="column" gap="xs">
+              <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+                <Box flexDirection="row" gap="xs" flexShrink={1}>
+                  <Text size="caption" color={SIDE_COLORS.here}>●</Text>
+                  <Text size="caption" dimColor wrap="truncate-end">{sideName(sides.here)}</Text>
+                  {usageText(here) && (
+                    <Text size="caption" tabular color={accountLevelColor(here)} dimColor={!accountLevelColor(here)}>
+                      · {usageText(here)}
+                    </Text>
+                  )}
+                </Box>
+                <Button
+                  key="switch-account"
+                  label={switchOpen ? 'Tài khoản ▴' : 'Tài khoản ▾'}
+                  variant={hereHot && best ? 'primary' : 'secondary'}
+                  onPress={() => {
+                    switchOpen = !switchOpen
+                    bump($)
+                  }}
+                />
+              </Box>
+              {/* Gợi ý chủ động: tài khoản này sắp hết mà có tài khoản còn dư thì đưa nút chuyển ra ngay. */}
+              {hereHot && best && !switchOpen && (
+                <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+                  <Box flexShrink={1}><Text size="caption" color="warning">
+                    Sắp hết hạn mức. {sideName(best)} còn {100 - worst(best)!}%.
+                  </Text></Box>
+                  {busy ? (
+                    <Text size="caption" dimColor>Chuyển được khi lượt xong</Text>
+                  ) : (
+                    <Button key={`suggest-${best.account}`} label="Chuyển phiên" variant="primary" onPress={() => moveTo(best)} />
+                  )}
+                </Box>
+              )}
+              {switchOpen && (
+                <Box flexDirection="column" gap="sm" padding="sm" borderStyle="round" borderDimColor>
+                  {others.length === 0 && (
+                    <Text size="caption" dimColor>Máy này mới có một tài khoản.</Text>
+                  )}
+                  {others.length > 0 && !best && (
+                    <Text size="caption" color="warning">Mọi tài khoản đều sắp hết hạn mức.</Text>
+                  )}
+                  {others.map(acc => {
+                    const isBest = acc === best
+                    return (
+                      <Box key={`switch-acc-${acc.account}`} flexDirection="column" gap="xs">
+                        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+                          <Box flexDirection="row" gap="xs" flexShrink={1}>
+                            <Text color={accountColor(acc.account)}>●</Text>
+                            <Text weight="medium" wrap="truncate-end">{sideName(acc)}</Text>
+                            {isBest && <Text size="caption" color="success">nên dùng</Text>}
+                          </Box>
+                          <Text size="caption" tabular color={accountLevelColor(acc)} dimColor={!accountLevelColor(acc)}>
+                            {usageText(acc) || 'chưa có số'}
+                          </Text>
+                        </Box>
+                        <Box flexDirection="row" gap="xs" flexWrap="wrap" alignItems="center">
+                          <Button
+                            key={`switch-only-${acc.account}`}
+                            label="Đổi tài khoản"
+                            variant="secondary"
+                            onPress={() => {
+                              switchOpen = false
+                              bump($)
+                              if (acc.profile) void focusProfile($, acc.profile)
+                            }}
+                          />
+                          {busy ? (
+                            <Text size="caption" dimColor>Chuyển phiên được khi lượt xong</Text>
+                          ) : (
+                            <Button
+                              key={`switch-session-${acc.account}`}
+                              label="Chuyển phiên"
+                              variant="secondary"
+                              onPress={() => moveTo(acc)}
+                            />
+                          )}
+                        </Box>
+                      </Box>
+                    )
+                  })}
+                  {contextTokens >= COMPACT_MIN_TOKENS && others.length > 0 && (
+                    <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap="sm">
+                      <Box flexShrink={1}><Text size="caption" color="warning">
+                        Ngữ cảnh {fmt(contextTokens)} token sẽ tính lại ở tài khoản mới.
+                      </Text></Box>
+                      {!busy && (
+                        <Button key="compact-first" label="Thu gọn trước" variant="secondary" onPress={() => compactFirst($)} />
+                      )}
+                    </Box>
+                  )}
+                  <Button
+                    key="add-account"
+                    label="+ Thêm tài khoản"
+                    plain
+                    dimColor
+                    onPress={() => {
+                      switchOpen = false
+                      bump($)
+                      void addAccount($)
+                    }}
+                  />
+                </Box>
+              )}
+            </Box>
+          )
+        })()}
+        {local && (
+          // Tab kiểu gạch chân: tab đang chọn chữ đậm có gạch chân, tab kia chữ mờ; khác hẳn các nút bấm.
+          <Box flexDirection="row" gap="md">
+            {([
+              ['usage', 'Tài khoản này'],
+              ['sessions', `Phiên các tài khoản${allSessions.length ? ` (${allSessions.length})` : ''}`],
+            ] as const).map(([tab, label]) => {
+              const active = panelTab === tab
+              return (
+                <Button
+                  key={`tab-${tab}`}
+                  plain
+                  onPress={() => {
+                    if (tab === 'sessions') void showHistory($, local.id)
+                    else {
+                      panelTab = 'usage'
+                      bump($)
+                    }
+                  }}
+                >
+                  <Box paddingY="xs">
+                    <Text weight={active ? 'semibold' : undefined} underline={active} dimColor={!active}>
+                      {label}
+                    </Text>
+                  </Box>
+                </Button>
+              )
+            })}
+          </Box>
+        )}
+        {local && panelTab === 'sessions' ? sessionsContent : (
+        <Box flexDirection="column" gap="md">
         <Box flexDirection="row" gap="sm">
           {[
             { key: 'five', title: '5 GIỜ', pct: r, unit: 'hạn mức', lines: fiveLines, pace: fivePace },
@@ -833,7 +1567,6 @@ export const register: Register = (on, options) => {
                   {[t.project, comboMix(t) || modelMix(t)].filter(Boolean).join(' · ')}
                 </Text>
                 <Text size="caption" dimColor>
-                  {t.h5.n > 0 ? `5 giờ: ${taskFive(t) === null ? fmt(total(t.h5)) : planText(taskFive(t) ?? 0)} · ` : ''}
                   {ago(t.last, now)}
                 </Text>
               </Box>
@@ -843,10 +1576,10 @@ export const register: Register = (on, options) => {
 
         {s && (
           <Text size="caption" dimColor>
-            Máy này · {s.taskCount} task trong {s.days} ngày · cập nhật {clock(s.generatedAt)} · ● = có chạy trong 5
-            giờ qua · % gói là ước tính: lấy % thật của Anthropic chia theo chi phí tương đương (Opus nặng gấp đôi
-            Sonnet, đọc cache rất nhẹ)
+            Cập nhật {clock(s.generatedAt)} · % theo model và task là ước tính
           </Text>
+        )}
+        </Box>
         )}
       </Box>
     )

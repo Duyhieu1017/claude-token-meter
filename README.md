@@ -48,7 +48,7 @@ Lúc cài, Claude Code hỏi hai tuỳ chọn (xem mục Cấu hình). Muốn d�
 ## Sử dụng
 
 - Mở một phiên mới: panel **Token & hạn mức** tự mở cạnh khung chat. Lỡ đóng thì gõ `/token-meter` để mở lại.
-- **Số % 5 giờ và tuần** dùng chung cho mọi phiên trên máy (file `~/.claude/token-meter/limits.json`). Phiên nào nhận câu trả lời thì panel ở mọi phiên cập nhật theo trong vòng một phút. Phiên rảnh mở lại không làm số tụt về số cũ: hai số cùng cửa sổ thì lấy số lớn hơn, khác cửa sổ thì lấy cửa sổ mới hơn. Qua giờ reset mà chưa có câu trả lời mới thì hiện 0% của cửa sổ mới.
+- **Số % 5 giờ và tuần** là số của tài khoản đang dùng trong cửa sổ đó, lấy từ số app tự lưu (khớp thẻ hạn mức của app) và cập nhật sau mỗi câu trả lời. Số đọc mới nhất luôn được dùng. Qua giờ reset mà chưa có số mới thì hiện 0% của cửa sổ mới.
 - **Nút Gần đây / Tốn nhất** đổi cách xếp danh sách task. **Nút ↻** đọc lại log ngay. Trong lúc làm mới, panel hiện màn chờ vài giây.
 - Mod tự đọc lại log mỗi phút. Số liệu không đổi thì panel giữ nguyên, không vẽ lại.
 - **Status line** dưới ô nhập luôn hiện tóm tắt, ví dụ: `5h: 62% hạn mức · reset 14:30 · tuần: 41% gói · 120M token/5h`.
@@ -57,6 +57,8 @@ Lúc cài, Claude Code hỏi hai tuỳ chọn (xem mục Cấu hình). Muốn d�
 
 | Chỗ | Ý nghĩa |
 |---|---|
+| Dòng đầu: email · 5h · tuần + nút **Tài khoản ▾** | Tài khoản của cửa sổ này và hạn mức đã dùng; danh sách tài khoản khác để chuyển sang (xem mục Nhiều tài khoản) |
+| Tab **Tài khoản này** / **Phiên các tài khoản** | Tab đầu là số liệu bên dưới; tab sau là danh sách phiên của mọi tài khoản trên máy |
 | Thẻ **5 GIỜ** | % cửa sổ 5 giờ đã dùng so với ngưỡng tự đặt. Màu xanh dưới 70%, vàng từ 70%, đỏ từ 90% |
 | Thẻ **TUẦN NÀY** | % hạn mức tuần của gói đã dùng |
 | Vạch xám trên thanh | **Nhịp đều**: nếu tiêu đều cả cửa sổ thì lúc này nên ở mức đó. Nhãn góc phải báo đang nhanh hay chậm hơn bao nhiêu |
@@ -67,6 +69,72 @@ Lúc cài, Claude Code hỏi hai tuỳ chọn (xem mục Cấu hình). Muốn d�
 ### Cảnh báo
 
 Khi cửa sổ 5 giờ chạm 70%, 90% và 100% ngưỡng, Claude Code hiện một thông báo. Mỗi mốc chỉ báo một lần trong mỗi cửa sổ 5 giờ, dù mở nhiều phiên. Khi đã qua 100%, mỗi lần gửi câu lệnh sẽ nhắc thêm một dòng, **nhưng vẫn gửi bình thường**.
+
+## Nhiều tài khoản (macOS, thử nghiệm)
+
+Mỗi tài khoản Claude chạy trong một **hồ sơ** Claude Desktop riêng: thư mục `Claude`, `Claude-Second`, `Claude-3`… trong `~/Library/Application Support`, mở bằng `--user-data-dir=<thư mục hồ sơ>`. Mọi hồ sơ dùng chung kho lịch sử Claude Code `~/.claude/projects`, nên một phiên mở ở tài khoản này vẫn đọc tiếp được ở tài khoản kia.
+
+Cần: macOS, Xcode Command Line Tools có Swift (kiểm tra bằng `swift --version`), và mod cài ở mọi hồ sơ (cài một lần cho tài khoản máy là đủ, mọi hồ sơ cùng đọc plugin trong `~/.claude`).
+
+### Thêm tài khoản
+
+> **Quan trọng:** trước khi đăng nhập tài khoản mới, thoát hết mọi bản Claude Desktop khác đang mở (Cmd+Q từng bản, kể cả các hồ sơ đã đăng nhập). Chỉ để lại cửa sổ của hồ sơ mới.
+
+1. Bấm **Tài khoản ▾** ở đầu panel, rồi **+ Thêm tài khoản**.
+2. Mod tạo hồ sơ mới (`Claude-3`, rồi `Claude-4`…) và mở một cửa sổ Claude mới cho hồ sơ đó. Nếu đã có hồ sơ thêm trước mà chưa đăng nhập xong, mod mở lại hồ sơ đó thay vì tạo thêm.
+3. Thoát hết các bản Claude khác như lưu ý trên, rồi đăng nhập tài khoản mới trong cửa sổ hồ sơ mới, rồi mở một phiên Code bất kỳ. Lúc đó mod ghi email của tài khoản vào `~/.claude/token-meter/accounts.json`, và các cửa sổ khác bắt đầu hiện tên tài khoản này thay cho mã.
+
+Không cần mở sẵn các hồ sơ: khi chuyển tới một hồ sơ chưa chạy, mod tự mở nó và đợi app sẵn sàng (tối đa khoảng 40 giây).
+
+### Chuyển tài khoản
+
+Bấm **Tài khoản ▾**. Danh sách có mọi tài khoản khác trên máy, xếp tài khoản còn dư nhiều nhất lên đầu và đánh dấu *nên dùng*. Số % 5 giờ và tuần chuyển vàng từ 70%, đỏ từ 90%. Mỗi tài khoản có hai nút:
+
+| Nút | Làm gì |
+|---|---|
+| **Đổi tài khoản** | Đưa cửa sổ của tài khoản đó lên trước (mở app nếu chưa chạy). Không mở phiên nào |
+| **Chuyển phiên** | Mở tiếp phiên đang làm ở cửa sổ của tài khoản đó, đọc tiếp đúng lịch sử |
+
+Khi tài khoản đang dùng chạm 90% hạn mức 5 giờ hoặc tuần, panel tự hiện dòng gợi ý tài khoản còn dư nhất kèm nút **Chuyển phiên**, không cần mở danh sách.
+
+Trước khi chuyển phiên:
+
+- Đợi lượt hiện tại xong. Trong lúc Claude đang chạy, nút **Chuyển phiên** tạm ẩn để hai cửa sổ không cùng ghi vào một phiên.
+- Ngữ cảnh từ 40K token thì danh sách có nút **Thu gọn trước** (chạy `/compact`). Bộ nhớ đệm gắn với từng tài khoản, nên câu đầu ở tài khoản mới phải nạp lại toàn bộ ngữ cảnh.
+- Lần đầu macOS có thể hỏi quyền Tự động hóa: chọn cho phép với ứng dụng Claude.
+
+### Mở phiên của tài khoản khác
+
+Tab **Phiên các tài khoản** liệt kê mọi phiên của mọi tài khoản, mới nhất trước, có ô tìm theo tên phiên hoặc mã, ô lọc theo tài khoản và phân trang. Mỗi dòng ghi tên phiên, tài khoản đã dùng phiên đó (chấm màu theo tài khoản) và lần hoạt động cuối. Phiên đang mở ở cửa sổ này có tên màu cam.
+
+Bấm một dòng là mở phiên đó **trong cửa sổ đang dùng**, với tài khoản của cửa sổ này. Phiên đang chạy trong cửa sổ này vẫn chạy tiếp ở nền. Dòng ghi *có thể đang mở ở cửa sổ kia* là phiên vừa hoạt động ở tài khoản khác trong 5 phút gần đây: kiểm cửa sổ đó trước khi gửi tiếp.
+
+Mod chỉ **đọc** danh sách phiên của app (`claude-code-sessions` trong mỗi hồ sơ), không ghi hay sửa dữ liệu của app.
+
+### Số liệu tính theo tài khoản
+
+Mỗi cửa sổ chỉ hiện số của tài khoản đang dùng:
+
+- **5 giờ / tuần**: lấy từ số app tự lưu cho từng tài khoản (`plan-usage-history.json` trong hồ sơ, khớp thẻ hạn mức của app, có ngay khi mở phiên), cập nhật thêm sau mỗi câu trả lời. App không lưu giờ reset, nên dòng "Reset sau…" hiện sau câu trả lời đầu tiên.
+- **Theo model · effort và theo task**: chỉ tính các phiên trong danh sách phiên của tài khoản đó.
+- **Phiên dùng nhiều tài khoản** chia theo từng câu trả lời: mỗi lần gửi câu lệnh, mod ghi "phiên này thuộc tài khoản này từ lúc này" vào `~/.claude/token-meter/owners.jsonl`. Câu trả lời tính cho tài khoản đã gửi câu lệnh gần nhất trước nó. Phần trước khi có ghi chép (dùng chung từ trước bản này) tính cho mọi tài khoản đã mở phiên đó.
+
+### File mod tạo trong `~/.claude/token-meter/`
+
+| File | Nội dung |
+|---|---|
+| `accounts.json` | Mã tài khoản → email, mỗi hồ sơ tự ghi email của mình |
+| `limits-<mã tài khoản>.json` | Số 5 giờ / tuần gần nhất của từng tài khoản |
+| `owners.jsonl` | Phiên nào thuộc tài khoản nào từ lúc nào (giữ 5.000 dòng gần nhất) |
+| `cache.json` | Bản tổng hợp log, đọc tăng dần |
+
+Xoá các file này không làm hỏng gì: mod tạo lại. Riêng `owners.jsonl` mất thì các phiên dùng chung trước đó quay về tính cho mọi tài khoản.
+
+### Giới hạn
+
+- Chỉ chạy trên macOS (mở cửa sổ và gửi lệnh qua Swift). Windows / Linux vẫn dùng được phần theo dõi token, không có phần chuyển tài khoản.
+- Mod dựa vào cấu trúc lưu phiên nội bộ của Claude Desktop (không có tài liệu). Bản cập nhật app có thể làm phần chuyển tài khoản ngừng chạy; phần theo dõi token không bị ảnh hưởng.
+- Dùng nhiều tài khoản để vượt hạn mức của một gói có thể trái điều khoản sử dụng của Anthropic. Kiểm tra điều khoản trước khi dùng theo cách đó.
 
 ## Cấu hình
 
@@ -96,7 +164,18 @@ Lưu ý:
 
 - Mod **chỉ đọc** log phiên trong `~/.claude/projects/`, không đọc nội dung câu hỏi hay câu trả lời, chỉ đọc tên task, thư mục dự án, model, effort và số token.
 - Mod ghi một file tổng hợp ở `~/.claude/token-meter/cache.json`, mỗi lần chỉ đọc phần log mới. Xoá file này cũng không sao; lần sau mod đọc lại từ đầu (vài giây). Khi lên bản mới có đổi cách lưu, mod cũng tự đọc lại từ đầu một lần.
-- Mod **không gửi** dữ liệu ra mạng.
+- Trên macOS, mod còn **đọc** danh sách phiên (`claude-code-sessions`) và số hạn mức app lưu (`plan-usage-history.json`) trong các hồ sơ Claude Desktop, và ghi các file nhỏ ở `~/.claude/token-meter/` (xem mục Nhiều tài khoản). Mod không đụng vào thông tin đăng nhập của app.
+- Mod **không gửi** dữ liệu ra mạng. Việc duy nhất mod làm qua mạng là đọc `plugin.json` công khai của repo này trên GitHub (lúc mở phiên và mỗi 6 giờ) để biết có bản mới không.
+
+## Cập nhật
+
+Khi GitHub có bản mới, đầu panel hiện **Có bản mới x.y.z** và nút **Cập nhật**. Bấm là mod chạy `claude plugin marketplace update claude-token-meter` rồi `claude plugin update token-meter@claude-token-meter`. Bản mới chạy từ phiên mở sau đó.
+
+Cập nhật tay:
+
+```bash
+claude plugin update token-meter@claude-token-meter
+```
 
 ## Gỡ cài đặt
 
@@ -115,9 +194,15 @@ rm -rf ~/.claude/token-meter
 | Hiện tượng | Cách xử lý |
 |---|---|
 | Panel ghi "Không tìm thấy Python 3" | Cài Python 3 (Windows: python.org hoặc Microsoft Store), mở lại phiên rồi bấm ↻ |
-| Thẻ 5 GIỜ / TUẦN NÀY ghi "–" hoặc "chưa có số" | Gửi một câu cho Claude trong phiên; số hiện sau câu trả lời đầu tiên. Dùng API key thì không có số này |
+| Thẻ 5 GIỜ / TUẦN NÀY ghi "–" hoặc "chưa có số" | Trên macOS số lấy từ app nên thường có ngay; nơi khác số hiện sau câu trả lời đầu tiên. Dùng API key thì không có số này |
 | Không thấy panel | Gõ `/token-meter` |
 | Danh sách task trống | Máy chưa có phiên Claude Code nào trong số ngày đã đặt |
+| Danh sách tài khoản ghi "tài khoản 1a2b3c4d" thay cho email | Mở một phiên Code bất kỳ ở cửa sổ của tài khoản đó một lần |
+| Bấm chuyển báo "Không chạy được Swift" | Cài Xcode Command Line Tools: `xcode-select --install` |
+| Bấm chuyển báo "macOS từ chối quyền Tự động hóa" | Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Tự động hóa: cho phép Claude điều khiển Claude |
+| Không thấy nút **Chuyển phiên** | Claude đang chạy lượt hiện tại; nút hiện lại khi lượt xong. Mở phiên khác từ tab Phiên thì không cần đợi |
+| Bấm chuyển / thêm tài khoản mà cửa sổ không lên trên | Cửa sổ đã mở nhưng nằm sau (macOS không cho chương trình chạy nền kéo cửa sổ app khác lên). Dùng Cmd+Tab, hoặc bật quyền Trợ năng cho Claude: Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Trợ năng |
+| Tài khoản mới không có trong danh sách | Đăng nhập trong cửa sổ hồ sơ mới và mở một phiên Code ở đó; danh sách tự đọc lại mỗi phút |
 
 ## Phát triển
 
